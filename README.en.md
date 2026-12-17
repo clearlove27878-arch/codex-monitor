@@ -6,6 +6,8 @@ A Windows x64 overlay for the Codex desktop app. See your remaining 5-hour and w
 
 ![Title bar with sample data](docs/sample-bar.png)
 
+The overlay follows Windows location events during moves and resizes. After you activate Codex, its bar stays visible beside other apps and follows Codex's stacking order. Enable **切换应用时保持置顶** in the right-click menu to keep it above other apps for this run. Minimizing Codex hides the bar. Pages without a matching conversation still show account quotas.
+
 Click the bar for reset times, token counts, cache hit rate, time to first token and estimated API costs. Right-click the bar or tray icon to move, pause, quit or opt into starting at sign-in.
 
 <img src="docs/sample-panel.png" alt="Expanded panel with synthetic data" width="424">

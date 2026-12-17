@@ -33,6 +33,19 @@ class MonitorApp : Application {
  [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetStyle(IntPtr h,int i);
  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint cmd);
+ [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int attr,out int result,int size);
+ delegate void WindowEvent(IntPtr hook,uint kind,IntPtr hwnd,int obj,int child,uint thread,uint time);
+ [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr dll,WindowEvent proc,uint pid,uint tid,uint flags);
+ [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+ const uint LocationChanged=0x800B,ForegroundChanged=3,SkipOwnProcess=2;
+ const uint NoMove=2,NoSize=1,NoZOrder=4,NoActivate=16,NoOwnerZOrder=512;
+ const uint PreviousWindow=3,OwnerWindow=4;
+ WindowEvent eventProc;
+ IntPtr locationHook,focusHook;
+ bool layoutPending,focusPending,pinned,narrow;
+ int hostPid;
  static string dir=AppDomain.CurrentDomain.BaseDirectory;
  static string S(Dict d,string k,string def="—"){object v;return d!=null&&d.TryGetValue(k,out v)&&v!=null?v.ToString():def;}
  static long L(Dict d,string k){long x;long.TryParse(S(d,k),out x);return x;}
@@ -88,7 +101,7 @@ class MonitorApp : Application {
  Dict data=new Dict();Forms.NotifyIcon tray;
  DispatcherTimer timer; DateTime probeTime;int offset;
  Window Overlay(){
-   var w=new Window{WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,ShowActivated=false,Topmost=true,SizeToContent=SizeToContent.WidthAndHeight,FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI"),UseLayoutRounding=true,Left=-10000,Top=-10000};
+   var w=new Window{WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,ShowActivated=false,Topmost=false,SizeToContent=SizeToContent.WidthAndHeight,FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI"),UseLayoutRounding=true,Left=-10000,Top=-10000};
    TextOptions.SetTextFormattingMode(w,TextFormattingMode.Display);
    var h=new WindowInteropHelper(w).EnsureHandle();Style(h,-20,new IntPtr(GetStyle(h,-20).ToInt64()|0x08000080));
    return w;
@@ -97,7 +110,7 @@ class MonitorApp : Application {
  void DrawBar(){
    var row=Row();
    foreach(string k in new[]{"short","long","ctx","speed"}){
-     if(compact&&(k=="long"||k=="speed"))continue;
+     if(narrow?(k=="ctx"||k=="speed"):(compact&&(k=="long"||k=="speed")))continue;
      var a=Row();string v=T(k),c=k=="ctx"?accent:k=="speed"?sub:Shade(v);
      if(row.Children.Count>0)row.Children.Add(new Border{Height=15,Width=1,Background=B(track),VerticalAlignment=VerticalAlignment.Center});
      if(k!="speed"){
@@ -239,10 +252,58 @@ class MonitorApp : Application {
  }
  double Scale(IntPtr h){uint d=GetDpiForWindow(h);return d>0?d/96.0:1;}
  double WorkHeight(){return Forms.Screen.FromHandle(standalone?hp:host).WorkingArea.Height/Scale(standalone?hp:host);}
- void OpenPanel(bool solo){standalone=solo;DrawPanel();panel.Show();panel.UpdateLayout();Place();Poll();}
+ void OpenPanel(bool solo){standalone=solo;panel.Topmost=true;DrawPanel();panel.Show();panel.UpdateLayout();Place();Poll();}
  void HidePanel(){panel.Hide();panel.Content=null;panelKey="";standalone=false;}
  static void Move(IntPtr h,int x,int y){
-   RectI r;if(!GetWindowRect(h,out r)||r.l!=x||r.t!=y)SetWindowPos(h,new IntPtr(-1),x,y,0,0,0x0011);
+   RectI r;if(!GetWindowRect(h,out r)||r.l!=x||r.t!=y)SetWindowPos(h,IntPtr.Zero,x,y,0,0,NoSize|NoZOrder|NoActivate|NoOwnerZOrder);
+ }
+ // Leave other applications above a background Codex window, even when the
+ // overlay needs to move. Position changes must not change focus or Z order.
+ void StackBar(){
+   if(!bar.IsVisible||pinned)return;
+   IntPtr above=GetWindow(host,PreviousWindow);
+   if(above==hb)return;
+   if(above!=IntPtr.Zero&&(GetStyle(above,-20).ToInt64()&8)!=0)above=IntPtr.Zero;
+   SetWindowPos(hb,above,0,0,0,0,NoMove|NoSize|NoActivate|NoOwnerZOrder);
+ }
+ static bool VisibleHost(IntPtr h){
+   if(h==IntPtr.Zero||!IsWindowVisible(h)||IsIconic(h))return false;
+   int cloaked;RectI r;
+   return (DwmGetWindowAttribute(h,14,out cloaked,4)!=0||cloaked==0)
+     &&GetWindowRect(h,out r)&&r.r-r.l>=425*(Math.Max(96u,GetDpiForWindow(h))/96.0)&&r.b-r.t>=150;
+ }
+ void OnWindowEvent(IntPtr hook,uint kind,IntPtr hwnd,int obj,int child,uint thread,uint time){
+   // Out-of-context callbacks arrive on the registering UI thread. Queue at
+   // most one placement; read the latest rectangle rather than replaying it.
+   if(Dispatcher.HasShutdownStarted||Dispatcher.HasShutdownFinished)return;
+   if(kind==ForegroundChanged){
+     if(focusPending)return;
+     focusPending=true;
+     Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(delegate{
+       focusPending=false;SyncHost(false);
+     }));
+   }else if(kind==LocationChanged&&hwnd==host&&obj==0&&child==0&&!layoutPending){
+     layoutPending=true;
+     Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(delegate{
+       layoutPending=false;
+       if(!paused&&allowed&&bar.IsVisible&&!standalone&&VisibleHost(host))Place();
+     }));
+   }
+ }
+ void Track(IntPtr next){
+   if(locationHook!=IntPtr.Zero){UnhookWinEvent(locationHook);locationHook=IntPtr.Zero;}
+   host=next;hostPid=0;seq++;choice="";title="";lastKey="";probeTime=DateTime.MinValue;
+   if(host!=IntPtr.Zero){
+     GetWindowThreadProcessId(host,out hostPid);
+     if(hostPid!=0)locationHook=SetWinEventHook(LocationChanged,LocationChanged,IntPtr.Zero,eventProc,(uint)hostPid,0,SkipOwnProcess);
+   }
+   ClearSession();
+ }
+ void ClearSession(){
+   var keep=new Dict();
+   foreach(var k in new[]{"short","long","shortAt","longAt","shortReset","longReset","weeklyOnly"})
+     if(data.ContainsKey(k))keep[k]=data[k];
+   data=keep;lastKey="";panelKey="";DrawBar();if(panel.IsVisible&&!standalone)DrawPanel();
  }
  void Place(){
    RectI r; if(!GetWindowRect(host,out r)&&!standalone)return;
@@ -251,7 +312,8 @@ class MonitorApp : Application {
    double d=Scale(host);int right=r.r-(int)((162+Math.Min(offset,Math.Max(0,(r.r-r.l)/d-1000)))*d);
    if(!standalone){
     bool small=(r.r-r.l)/d<975;
-    if(compact!=small){compact=small;DrawBar();}
+    bool tiny=(r.r-r.l)/d<650;
+    if(compact!=small||narrow!=tiny){compact=small;narrow=tiny;DrawBar();}
     int top=IsZoomed(host)?Math.Max(screen.Top,r.t):r.t;
     RectI br;GetWindowRect(hb,out br);
     Move(hb,right-(br.r-br.l),top+Math.Max(1,((int)(40*d)-(br.b-br.t))/2));
@@ -286,7 +348,7 @@ class MonitorApp : Application {
     }catch{}
     Dispatcher.BeginInvoke(new Action(delegate{
      probing=false;if(host!=target||!allowed)return;
-     if(value!=title){title=value;choice=seed;seed="";lastKey="";seq++;data=new Dict();DrawBar();if(panel.IsVisible)DrawPanel();Poll();}
+     if(value!=title){title=value;choice=seed;seed="";seq++;ClearSession();Poll();}
     }));
    });
  }
@@ -323,7 +385,7 @@ class MonitorApp : Application {
      Dispatcher.BeginInvoke(new Action(delegate{
        request=false;if(n!=seq){Poll();return;}
        data=result;string id=S(data,"id","");
-       if(panel.IsVisible&&!calculating&&current!=""&&(force||bill==null||billedId!=id||(DateTime.Now-billedAt).TotalMinutes>=2))Bill(id);
+       if(panel.IsVisible&&!calculating&&(force||bill==null||billedId!=id||(DateTime.Now-billedAt).TotalMinutes>=2))Bill(id);
        if(bill!=null&&billedId==id)data["bill"]=bill;
        data["loading"]=calculating;
        string key=T("short")+T("long")+T("ctx")+T("speed")+T("active");
@@ -335,22 +397,40 @@ class MonitorApp : Application {
      }));
    });
  }
- void Tick(){
-   ticks++;var fg=GetForegroundWindow();
-
-   if(panel.IsVisible&&((GetAsyncKeyState(27)&32768)!=0||((GetAsyncKeyState(1)&32768)!=0&&!panel.IsMouseOver&&!bar.IsMouseOver)))HidePanel();
-   if(standalone){if(ticks%14==0)Poll();return;}
+ void SyncHost(bool recheck){
+   if(standalone)return;
+   var fg=GetForegroundWindow();
    if(fg==hp||fg==hb)fg=host;
-   if(fg!=lastFg||ticks%40==0){lastFg=fg;allowed=IsHost(fg);}
-   if(ticks%300==0){bool wasDark=dark;Palette();if(wasDark!=dark){DrawBar();if(panel.IsVisible)DrawPanel();}}
-   RectI r;
-   if(!allowed||paused||IsIconic(fg)||!GetWindowRect(fg,out r)||r.r-r.l<650*Scale(fg)){
+   int pid=0;
+   if(host!=IntPtr.Zero)GetWindowThreadProcessId(host,out pid);
+   bool lost=host!=IntPtr.Zero&&(pid==0||pid!=hostPid);
+   bool switched=fg!=lastFg;
+   if(switched||recheck||lost){
+     lastFg=fg;
+     if(fg!=IntPtr.Zero&&(fg!=host||lost)&&VisibleHost(fg)&&IsHost(fg)
+        &&(GetWindow(fg,OwnerWindow)==IntPtr.Zero||lost||!VisibleHost(host)))Track(fg);
+     else if(lost)Track(IntPtr.Zero);
+   }
+   allowed=!paused&&VisibleHost(host);
+   if(!allowed){
      if(bar.IsVisible)bar.Hide();if(panel.IsVisible)HidePanel();
      return;
    }
-   if(fg!=host){host=fg;seq++;choice="";title="";lastKey="";data=new Dict();probeTime=DateTime.MinValue;DrawBar();}
+   if(switched&&panel.IsVisible&&fg!=host&&!pinned)HidePanel();
    if(!bar.IsVisible){bar.Show();bar.UpdateLayout();Poll();}
-   Place();
+   Place();StackBar();
+ }
+ void Tick(){
+   ticks++;
+   if(panel.IsVisible&&((GetAsyncKeyState(27)&32768)!=0||((GetAsyncKeyState(1)&32768)!=0&&!panel.IsMouseOver&&!bar.IsMouseOver)))HidePanel();
+   if(standalone){
+     if(bar.IsVisible)bar.Hide();
+     if(ticks%14==0)Poll();return;
+   }
+   if(ticks%300==0){bool wasDark=dark;Palette();if(wasDark!=dark){DrawBar();if(panel.IsVisible)DrawPanel();}}
+   // The slow tick also recovers if Windows drops an event.
+   SyncHost(ticks%15==0);
+   if(!allowed)return;
    if((DateTime.Now-probeTime).TotalSeconds>2.5)Probe();
    if(ticks%15==0)Poll();
  }
@@ -360,6 +440,8 @@ class MonitorApp : Application {
    menu.Items.Add("查看用量",null,(o,e)=>OpenPanel(true));
    var hide=new Forms.ToolStripMenuItem("暂停标题栏"){CheckOnClick=true};
    hide.CheckedChanged+=(o,e)=>paused=hide.Checked;menu.Items.Add(hide);
+   var pin=new Forms.ToolStripMenuItem("切换应用时保持置顶"){CheckOnClick=true};
+   pin.CheckedChanged+=(o,e)=>{pinned=pin.Checked;bar.Topmost=pinned;SyncHost(false);};menu.Items.Add(pin);
    menu.Items.Add("向左移动",null,(o,e)=>offset=Math.Min(200,offset+20));
    menu.Items.Add("向右移动",null,(o,e)=>offset=Math.Max(-10,offset-20));
    const string run=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -378,6 +460,8 @@ class MonitorApp : Application {
    Palette();bar=Overlay();panel=Overlay();hb=new WindowInteropHelper(bar).Handle;hp=new WindowInteropHelper(panel).Handle;
    seed=e.Args.FirstOrDefault(a=>Guid.TryParse(a,out temp))??"";
    DrawBar();Tray();
+   eventProc=OnWindowEvent;
+   focusHook=SetWinEventHook(ForegroundChanged,ForegroundChanged,IntPtr.Zero,eventProc,0,0,SkipOwnProcess);
    timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};timer.Tick+=(o,a)=>Tick();timer.Start();
    if(e.Args.Contains("--check"))Check();
  }
@@ -397,7 +481,10 @@ class MonitorApp : Application {
     var v=(FrameworkElement)w.Content;v.UpdateLayout();var b=new RenderTargetBitmap((int)Math.Ceiling(v.ActualWidth*1.5),(int)Math.Ceiling(v.ActualHeight*1.5),144,144,PixelFormats.Pbgra32);b.Render(v);
     var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(b));using(var f=File.Create(System.IO.Path.Combine(dir,name)))png.Save(f);
  }
- protected override void OnExit(ExitEventArgs e){if(tray!=null){tray.Visible=false;tray.Dispose();}base.OnExit(e);}
+ protected override void OnExit(ExitEventArgs e){
+   if(locationHook!=IntPtr.Zero)UnhookWinEvent(locationHook);
+   if(focusHook!=IntPtr.Zero)UnhookWinEvent(focusHook);
+   if(tray!=null){tray.Visible=false;tray.Dispose();}base.OnExit(e);}
  [STAThread] static void Main(string[] args){
    try{SetProcessDpiAwarenessContext(new IntPtr(-4));}catch{}
    bool first;using(var mutex=new Mutex(true,@"Local\CodexMonitor.Desktop.1",out first)){
