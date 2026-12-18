@@ -420,8 +420,35 @@ class MonitorApp : Application {
    if(!bar.IsVisible){bar.Show();bar.UpdateLayout();Poll();}
    Place();StackBar();
  }
+ // The optional activation task has no resident launcher. Allow time for
+ // desktop startup and transient window replacement during an app update.
+ bool followCodex;
+ DateTime noHostDeadline;
+ static bool PackagedDesktopRunning(){
+   int session;
+   using(var current=Process.GetCurrentProcess())session=current.SessionId;
+   bool found=false;
+   foreach(var p in Process.GetProcessesByName("ChatGPT")){
+     using(p){
+       if(found)continue;
+       try{found=p.SessionId==session&&MatchesHost(p.ProcessName,p.MainModule.FileName);}
+       catch(System.ComponentModel.Win32Exception){}
+       catch(InvalidOperationException){}
+     }
+   }
+   return found;
+ }
  void Tick(){
    ticks++;
+   if(followCodex&&ticks%50==0){
+     int currentPid;
+     if(host!=IntPtr.Zero&&GetWindowThreadProcessId(host,out currentPid)!=0&&currentPid==hostPid)
+       noHostDeadline=DateTime.UtcNow.AddSeconds(15);
+     else if(DateTime.UtcNow>=noHostDeadline){
+       if(!PackagedDesktopRunning()){Shutdown();return;}
+       noHostDeadline=DateTime.UtcNow.AddSeconds(15);
+     }
+   }
    if(panel.IsVisible&&((GetAsyncKeyState(27)&32768)!=0||((GetAsyncKeyState(1)&32768)!=0&&!panel.IsMouseOver&&!bar.IsMouseOver)))HidePanel();
    if(standalone){
      if(bar.IsVisible)bar.Hide();
@@ -454,6 +481,8 @@ class MonitorApp : Application {
  }
  protected override void OnStartup(StartupEventArgs e){
    base.OnStartup(e);ShutdownMode=ShutdownMode.OnExplicitShutdown;
+   followCodex=e.Args.Contains("--follow-codex");
+   noHostDeadline=DateTime.UtcNow.AddSeconds(90);
    nodePath=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"nodejs\node.exe");
    if(!File.Exists(nodePath))nodePath="node.exe";
    RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;

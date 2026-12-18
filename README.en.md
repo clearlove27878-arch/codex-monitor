@@ -24,6 +24,12 @@ npm.cmd ci --ignore-scripts --no-audit --no-fund
 
 Keep the executable alongside `metrics.cjs` and `node_modules`. To run only the overlay, skip the npm step. The first dependency install needs network access. Bring Codex to the foreground and allow room for the overlay. If several conversations have the same title, use the branch selector to match the intended session.
 
+## Start with Codex (optional)
+
+After building the monitor and opening the packaged Windows app once, run `.\codex-start.ps1 Enable`. Leave Windows sign-in startup unchecked. The script registers a per-user, non-elevated scheduled task for successful Codex activations (TWinUI event 1621). It starts `CodexMonitor.exe --follow-codex` without inspecting account sign-in. This instance exits after the desktop process ends. Closing to the tray may leave the app running.
+
+Use `.\codex-start.ps1 Status` to check registration. Run `.\codex-start.ps1 Disable` before moving or removing the installation. If activation events or task registration are unavailable, launch the monitor manually.
+
 ## Data and limits
 
 The WPF overlay matches the active document title via Windows UI Automation. It reads the session index and local JSONL records under `CODEX_HOME` or `~/.codex`. It requires no API key, browser cookies, debugging port or changes to Codex. Never publish raw logs, credentials or screenshots containing private data.
