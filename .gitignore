@@ -1,5 +1,8 @@
 node_modules/
 .model-rates.json
+.plus-anchor
+.usage-cache
+.usage-cache.*.tmp
 *.exe
 *.log
 *.png

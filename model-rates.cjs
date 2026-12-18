@@ -73,12 +73,12 @@ function baseline(model){
  const start=Date.parse(record.released+'T00:00:00+08:00')+86400000;
  return {start,end:start+3*86400000,source:record.source};
 }
-function apiPrice(model,u){
+function apiPrice(model,u,baseRates=false){
  const record=models.get(model);
  if(!record||!u)return null;
  const {input_tokens:i,cached_input_tokens:c,output_tokens:o}=u;
  if(![i,c,o].every(x=>Number.isSafeInteger(x)&&x>=0)||c>i||(u.cache_write_input_tokens??0)!==0)return null;
- const [input,cache,output]=record.tiers.findLast(t=>i>t.over)?.prices??record.prices;
+ const [input,cache,output]=baseRates?record.prices:(record.tiers.findLast(t=>i>t.over)?.prices??record.prices);
  return ((i-c)*input+c*cache+o*output)/1e6;
 }
 module.exports={apiPrice,baseline,prepare,addCatalog,known:m=>models.has(m)};

@@ -134,3 +134,50 @@ test('model switch keeps clean spans on both sides of a mixed interval and separ
  const pure=estimate(e.filter(x=>x.t!==charge(8.5,50,A).t),S,now);
  assert.equal(pure.amount,68);assert.equal(pure.points,22);
 });
+const {planEstimate}=require('./forecast.cjs');
+const {quota}=require('./quota.cjs');
+test('Pro 100 uses a labeled Plus reference until direct 24h, then 48h evidence exists',()=>{
+ const prior=sample(now-6*day,now-4*day,A,24,20);
+ prior[1].tokens=35000000;
+ const upgrade={...win(90,9,4,'prolite'),t:now-2*day};
+ const first=planEstimate([...prior,upgrade],A,now);
+ assert.equal(first.provisional,true);assert.equal(first.week,'≈ $1200');assert.equal(first.month,'≈ $5200');
+ assert.equal(first.weekTokens,'17.5 亿');assert.equal(first.monthTokens,'75.8 亿');
+ assert.equal(planEstimate(prior,A,now,'prolite').week,'≈ $1200');
+ assert.equal(planEstimate(prior,A,now,'pro').week,'—');
+ assert.equal(planEstimate([...prior,upgrade],S,now).week,'—');
+ const direct=sample(now-day/2,now,A,130,10,'prolite');
+ const one=planEstimate([...prior,upgrade,...direct],A,now);
+ assert.equal(one.hours,24);assert.equal(one.week,'≈ $1300');assert.ok(!one.provisional);
+ const two=planEstimate([...prior,...sample(now-1.9*day,now-day-1,A,110,10,'prolite'),...direct],A,now);
+ assert.equal(two.hours,48);assert.equal(two.week,'≈ $1200');
+ assert.equal(planEstimate([...prior,upgrade,{t:now,clear:true}],A,now,'prolite').week,'—');
+});
+test('Pro weekly quota comparison scales the Plus launch baseline only',()=>{
+ const ref=baseline(A);
+ const rows=[...sample(ref.start,ref.end-1,A,12,10),...sample(now-day/2,now,A,108,10,'prolite')];
+ const c=compareQuota(rows,A,now);
+ assert.equal(c.hours,24);assert.equal(c.scaledBase,true);assert.equal(c.before,'$1200');
+ assert.equal(c.after,'$1080');assert.equal(c.change,'-10.0%');
+});
+test('long-context API cost remains tiered while quota uses base rates and counts tokens once',()=>{
+ const rows=[win(0,1)];
+ ingest(rows,{timestamp:new Date(win(1,0).t).toISOString(),type:'token_usage_record',
+   payload:{model:S,response_id:'only',thread_id:'current',usage:{input_tokens:1000000,cached_input_tokens:500000,output_tokens:10000,reasoning_output_tokens:2000}}},now-day,now);
+ rows.push(win(2,11));
+ assert.equal(actuals(rows,'current',now).session,'$2.25');
+ const r=estimate(rows,S,now);assert.equal(r.amount,1.15);assert.equal(r.tokens,1010000);
+ assert.equal(r.weekTokens,'1010 万');
+});
+test('all qualifying intervals contribute even if last three are atypical',()=>{
+ const rows=[];
+ for(let i=0;i<4;i++)rows.push(win(i*3,0,i+1),charge(i*3+1,i?9:30,S),win(i*3+2,i?10:70,i+1));
+ const r=estimate(rows,S,now);assert.equal(r.windows,4);assert.equal(r.week,'≈ $57');
+});
+test('manual refresh selects the Codex allowance and discards other account fields',()=>{
+ const w={windowDurationMins:10080,usedPercent:9,resetsAt:1800000000};
+ const res=quota({rateLimits:{planType:'plus'},rateLimitsByLimitId:{codex:{planType:'prolite',primary:w,credits:{unlimited:true}}}});
+ assert.deepEqual(res,{limit_id:'codex',plan_type:'prolite',primary:{window_minutes:10080,used_percent:9,resets_at:w.resetsAt},secondary:null});
+ assert.equal(quota({rateLimits:{limitId:'review',planType:'prolite',primary:w}}),null);
+ assert.equal(quota({rateLimits:{planType:'prolite',primary:{...w,usedPercent:101}}}),null);
+});

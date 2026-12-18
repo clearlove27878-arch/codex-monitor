@@ -49,7 +49,7 @@ class MonitorApp : Application {
  static string dir=AppDomain.CurrentDomain.BaseDirectory;
  static string S(Dict d,string k,string def="—"){object v;return d!=null&&d.TryGetValue(k,out v)&&v!=null?v.ToString():def;}
  static long L(Dict d,string k){long x;long.TryParse(S(d,k),out x);return x;}
- static string N(Dict d,string k){return S(d,k)=="—"?"—":L(d,k).ToString("N0");}
+ static string N(Dict d,string k){return S(d,k)=="—"?"—":L(d,k).ToString(CultureInfo.InvariantCulture);}
  static readonly Dictionary<string,Brush> brushes=new Dictionary<string,Brush>();
  static Brush B(string s){Brush b;if(!brushes.TryGetValue(s,out b)){b=(Brush)new BrushConverter().ConvertFromString(s);b.Freeze();brushes[s]=b;}return b;}
  static LinearGradientBrush Surface(string a,string b){
@@ -83,6 +83,28 @@ class MonitorApp : Application {
  }
  static double Percent(string t){double n;return double.TryParse(t.TrimEnd('%'),NumberStyles.Float,CultureInfo.InvariantCulture,out n)?Math.Min(100,Math.Max(0,n)):0;}
  static string Shade(string t){return t=="—"||t=="∞"?sub:Percent(t)<=10?red:Percent(t)<=30?orange:green;}
+ static LinearGradientBrush Violet(bool lightSurface){
+   var b=new LinearGradientBrush{StartPoint=new Point(0,.8),EndPoint=new Point(1,.2)};
+   b.GradientStops.Add(new GradientStop(lightSurface?Color.FromRgb(76,80,223):Color.FromRgb(117,201,255),0));
+   b.GradientStops.Add(new GradientStop(lightSurface?Color.FromRgb(115,49,223):Color.FromRgb(174,128,255),.46));
+   b.GradientStops.Add(new GradientStop(lightSurface?Color.FromRgb(189,35,169):Color.FromRgb(255,146,225),1));
+   b.Freeze();return b;
+ }
+ static readonly Brush violetLight=Violet(true),violetDark=Violet(false);
+ // Leave room around both semicircles so DPI rounding cannot clip the stroke.
+ static readonly Geometry barLoop=Geometry.Parse(
+   "M 6,1.5 C 8.4,1.5 9.7,3.9 11.5,6 S 14.6,10.5 17,10.5 "+
+   "A 4.5,4.5 0 0 0 17,1.5 C 14.6,1.5 13.3,3.9 11.5,6 S 8.4,10.5 6,10.5 A 4.5,4.5 0 0 1 6,1.5 Z");
+ static readonly Geometry dialLoop=Geometry.Parse(
+   "M 12.5,4 C 17.5,4 21,8.5 25,13 S 32.5,22 37.5,22 "+
+   "A 9,9 0 0 0 37.5,4 C 32.5,4 29,8.5 25,13 S 17.5,22 12.5,22 A 9,9 0 0 1 12.5,4 Z");
+ static FrameworkElement InfinityMark(bool small){
+   var stroke=small&&!dark?violetLight:violetDark;
+   return new System.Windows.Shapes.Path{Data=small?barLoop:dialLoop,Stroke=stroke,StrokeThickness=small?2.3:3.8,
+     Stretch=Stretch.None,StrokeLineJoin=PenLineJoin.Round,Width=small?23:50,Height=small?12:26,
+     VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,
+     Margin=new Thickness(0,small?0:7,0,0)};
+ }
  static FrameworkElement Ring(string t,string color){
    var g=new Grid{Width=15,Height=15,Margin=new Thickness(0,0,8,0)};
    g.Children.Add(new Ellipse{Stroke=B(track),StrokeThickness=2.5});
@@ -110,11 +132,13 @@ class MonitorApp : Application {
  void DrawBar(){
    var row=Row();
    foreach(string k in new[]{"short","long","ctx","speed"}){
-     if(narrow?(k=="ctx"||k=="speed"):(compact&&(k=="long"||k=="speed")))continue;
+     if(narrow?(k=="ctx"||k=="speed"):(compact&&(k==(T("weeklyOnly")=="True"?"short":"long")||k=="speed")))continue;
+     bool unlimited=k=="short"&&(T("proWeekly")=="True"||T(k)=="∞");
      var a=Row();string v=T(k),c=k=="ctx"?accent:k=="speed"?sub:Shade(v);
      if(row.Children.Count>0)row.Children.Add(new Border{Height=15,Width=1,Background=B(track),VerticalAlignment=VerticalAlignment.Center});
      if(k!="speed"){
-       a.Children.Add(Ring(v,c));
+       if(unlimited)a.Children.Add(new Ellipse{Width=15,Height=15,Stroke=dark?violetDark:violetLight,StrokeThickness=2.5,Margin=new Thickness(0,0,8,0)});
+       else a.Children.Add(Ring(v,c));
        var label=Txt(k=="short"?"5h":k=="long"?"周":"上下文",14,sub);
        label.Margin=new Thickness(0,0,7,0);a.Children.Add(label);
      }else{
@@ -122,7 +146,7 @@ class MonitorApp : Application {
        a.Children.Add(new System.Windows.Shapes.Path{Data=Geometry.Parse("M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"),Stroke=B(accent),StrokeThickness=1.9,StrokeLineJoin=PenLineJoin.Round,Stretch=Stretch.Uniform,Width=18,Height=18,Margin=new Thickness(0,0,7,0)});
      }
      var value=Txt(v,14,ink,true);System.Windows.Documents.Typography.SetNumeralAlignment(value,FontNumeralAlignment.Tabular);
-     a.Children.Add(value);
+     if(unlimited)a.Children.Add(InfinityMark(true));else a.Children.Add(value);
      if(k=="speed"){var unit=Txt("t/s",14,sub);unit.Margin=new Thickness(5,0,0,0);a.Children.Add(unit);}
      a.Margin=new Thickness(compact?9:14,0,compact?9:14,0);row.Children.Add(a);
    }
@@ -130,7 +154,8 @@ class MonitorApp : Application {
    box.Background=Surface(paper,soft);
    box.MouseEnter+=(o,e)=>box.Background=Surface(paper,dark?"#343D54":"#E8EEFC");
    box.MouseLeave+=(o,e)=>box.Background=Surface(paper,soft);
-   box.Cursor=Cursors.Hand;box.ToolTip="5 小时剩余 · 周剩余 · 上下文估算 · "+(T("active")=="True"?"本轮":"上轮")+"平均输出速度（含等待）";
+   box.Cursor=Cursors.Hand;box.ToolTip="";
+   box.ToolTipOpening+=(o,e)=>box.ToolTip=PlanName()+"  "+Local(L(data,"longAt"),"MM/dd HH:mm:ss")+"\n"+(T("weeklyOnly")=="True"?"":"5 小时剩余 · ")+"周剩余 · 上下文估算 · "+(T("active")=="True"?"本轮":"上轮")+"平均输出速度（含等待）";
    box.MouseLeftButtonUp+=(o,e)=>{if(panel.IsVisible)HidePanel();else OpenPanel(false);};
    box.MouseRightButtonUp+=(o,e)=>tray.ContextMenuStrip.Show(Forms.Cursor.Position);
    bar.Content=box;bar.UpdateLayout();
@@ -159,35 +184,53 @@ class MonitorApp : Application {
  static Point DialPoint(double deg,double r){
    double v=deg*Math.PI/180;return new Point(74+r*Math.Cos(v),63+r*Math.Sin(v));
  }
- StackPanel Dial(string key,string label,string hue){
-   var p=new StackPanel();
-   string v=T(key);
-   double pct=Percent(v);
-   if(v!="—"&&v!="∞"&&pct<=10)hue="#FF8F8B";
-   var g=new Grid{Width=148,Height=119};
+ static DrawingImage infinityFace;
+ static DrawingImage DialFace(double pct,string hue,bool unlimited){
+   if(unlimited&&infinityFace!=null)return infinityFace;
    var ticks=new DrawingGroup();
    using(var dc=ticks.Open()){
     var off=new Pen(B("#42546B"),3.6);var on=new Pen(B(hue),3.6);
     for(int j=0;j<51;j++){
       double angle=144+j*5.04;
-      dc.DrawLine(j<Math.Round(pct*51/100)?on:off,DialPoint(angle,48),DialPoint(angle,59));
+      var pen=j<Math.Round(pct*51/100)?on:off;
+      if(unlimited){
+        double u=j/50.0;
+        var color=u<.48?Color.Add(Color.Multiply(Color.FromRgb(102,199,255),(float)(1-u/.48)),Color.Multiply(Color.FromRgb(158,107,255),(float)(u/.48))):
+          Color.Add(Color.Multiply(Color.FromRgb(158,107,255),(float)((1-u)/.52)),Color.Multiply(Color.FromRgb(255,133,220),(float)((u-.48)/.52)));
+        pen=new Pen(new SolidColorBrush(color),3.6);
+      }
+      dc.DrawLine(pen,DialPoint(angle,48),DialPoint(angle,59));
     }
     // Preserve the drawing's exact coordinate space.
     dc.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,148,119));
    }
-   ticks.Freeze();
-   g.Children.Add(new Image{Source=new DrawingImage(ticks),Stretch=Stretch.Fill});
-   var val=Center(v,v.Length>4?24:30,"#FFFFFF",true);
-   val.Margin=new Thickness(0,4,0,0);g.Children.Add(val);
+   var image=new DrawingImage(ticks);image.Freeze();if(unlimited)infinityFace=image;return image;
+ }
+ StackPanel Dial(string key,string label,string hue){
+   var p=new StackPanel();
+   string v=T(key);
+   bool unlimited=key=="short"&&(T("proWeekly")=="True"||v=="∞");
+   double pct=Percent(v);
+   if(v!="—"&&v!="∞"&&pct<=10)hue="#FF8F8B";
+   var g=new Grid{Width=148,Height=119};
+   g.Children.Add(new Image{Source=DialFace(pct,hue,unlimited),Stretch=Stretch.Fill});
+   if(unlimited){
+     g.Children.Add(InfinityMark(false));hue="#D4B9FF";label="5 小时不限量";
+   }else{
+     var val=Center(v,v.Length>4?24:30,"#FFFFFF",true);
+     val.Margin=new Thickness(0,4,0,0);g.Children.Add(val);
+   }
    var name=Center(label,14,hue,true);name.VerticalAlignment=VerticalAlignment.Bottom;
+   if(unlimited)name.Foreground=violetDark;
    name.Margin=new Thickness(0,0,0,6);g.Children.Add(name);
    p.Children.Add(g);
    long stamp=L(data,key+"Reset");
    string reset=stamp>0?Local(stamp,"MM/dd  HH:mm")+" 重置":"等待记录";
    if(v=="—")reset=key=="short"&&T("weeklyOnly")=="True"?"仅显示周额度":"等待新记录";
    if(v=="∞")reset="此窗口不限量";
+   if(unlimited)reset=T("proWeekly")=="True"?"共享周额度":"无独立上限";
    p.Children.Add(Center(reset,14,"#D2DFEE"));
-   p.ToolTip=v=="—"||v=="∞"?reset:Reset(key);return p;
+   p.ToolTip=unlimited?"无独立的 5 小时上限，仍受每周额度限制":v=="—"||v=="∞"?reset:Reset(key);return p;
  }
  static string HitRate(Dict total){
    long all=L(total,"input_tokens"),hits=L(total,"cached_input_tokens");
@@ -220,15 +263,27 @@ class MonitorApp : Application {
    modelChoice=models[(Array.IndexOf(models,current)+1)%models.Length];
    DrawPanel();Place();
  }
+ string PlanName(){
+   var n=S(data,"plan","").ToLowerInvariant();
+   if(n=="prolite")return "Pro 100";
+   if(n=="pro")return "Pro 200";
+   if(n=="promax")return "Pro 500";
+   if(n=="plus")return "Plus";
+   return n.Length>12?"":n;
+ }
  void DrawPanel(){
    var p=new StackPanel{Width=422};
    var head=new StackPanel();
-   var buttons=Row();buttons.Children.Add(ControlLink("刷新",()=>{refresh=true;Poll();},true));
+   var buttons=Row();
+   var update=ControlLink(syncing?"同步中":syncResult!=""&&DateTime.UtcNow<syncUntil?syncResult:"刷新",RefreshAccount,true);
+   update.ToolTip="通过 Codex 查询账户额度 · 最近快照 "+Local(L(data,"longAt"),"MM/dd HH:mm:ss");
+   buttons.Children.Add(update);
    buttons.Children.Add(new Border{Width=1,Height=14,Background=B("#526178"),Margin=new Thickness(4,0,4,0)});
    buttons.Children.Add(ControlLink("关闭",HidePanel,true));
    var titleRow=Row();
    titleRow.Children.Add(Txt("Codex",19,"#FFFFFF",true));
    var word=Txt("Monitor",19,"#C2D1E6");word.Margin=new Thickness(5,0,0,0);titleRow.Children.Add(word);
+   var planLabel=Txt(PlanName(),15,"#69DFC5",true);planLabel.Margin=new Thickness(10,2,0,0);titleRow.Children.Add(planLabel);
    head.Children.Add(Pair(titleRow,buttons));
    var dials=Columns(Dial("short","5 小时剩余","#69DFC5"),Dial("long","每周剩余","#A0B9FF"));
    dials.Margin=new Thickness(0,9,0,0);head.Children.Add(dials);
@@ -283,18 +338,26 @@ class MonitorApp : Application {
    }else selector.Children.Add(Txt(T("loading")=="True"?"估算中":S(bill,"error")=="True"?"无法读取":"USD",14,sub));
    body.Children.Add(Pair(Txt("API 标准价估算",16,ink,true),selector));
    var detail=S(selected,"basis",S(selected,"reason","按相同模型和套餐的额度消耗估算"));
+   bool provisional=S(selected,"provisional")=="True";
    var costs=Columns(CostCell("本对话",S(bill,"session"),"本对话已用量，按每次请求的模型折算"),
      CostCell("今天",S(bill,"day"),"本机所有对话从今天零点至今的用量折算"),
-     CostCell("预计每周",S(selected,"week"),detail,true),CostCell("预计月均",S(selected,"month"),detail,true));
+     CostCell(provisional?"每周暂估":"预计每周",S(selected,"week"),detail,true),CostCell(provisional?"月均暂估":"预计月均",S(selected,"month"),detail,true));
    costs.Margin=new Thickness(0,12,0,0);body.Children.Add(costs);
+   var capacity=Pair(Txt("可用 Token",14,sub,true),Txt("周  "+S(selected,"weekTokens")+"     月  "+S(selected,"monthTokens"),15,ink,true));
+   capacity.Margin=new Thickness(0,13,0,0);
+   capacity.ToolTip=new ToolTip{Content="按样本中的输入和输出合计，缓存输入只计一次\n按每周用满额度、每月平均 52/12 周估算",FontSize=14};
+   body.Children.Add(capacity);
    string change=S(selected,"change"),hours=S(selected,"hours");
    bool history=hours=="—"&&S(selected,"range")!="—";
    var trend=Row();
-   if(change!="—"){
-     trend.Children.Add(Txt(S(bill,"before")+"  →  "+S(bill,"after")+"    ",15,ink,true));
+   if(provisional){
+     trend.Children.Add(Txt("Plus  "+S(selected,"reference")+"  × "+S(selected,"factor"),15,ink,true));
+   }else if(change!="—"){
+     trend.Children.Add(Txt(S(selected,"before")+"  →  "+S(selected,"after")+"    ",15,ink,true));
      trend.Children.Add(Txt(change,15,change.StartsWith("-")?red:change.StartsWith("+")?green:ink,true));
-   }else trend.Children.Add(Txt(history?S(selected,"range"):T("loading")=="True"?"估算中":"样本不足",14,sub));
-   var compare=Pair(Txt(history?"历史估算区间":change=="—"?"周额度估值变化":"周额度  发布初 → 近 "+hours+"h",14,sub),trend);
+   }else trend.Children.Add(Txt(history?S(selected,"range"):hours!="—"?"近 "+hours+" 小时":T("loading")=="True"?"估算中":"样本不足",14,sub));
+   string baseLabel=S(selected,"scaledBase")=="True"?"发布初 ×10":"周额度  发布初";
+   var compare=Pair(Txt(provisional?"周额度暂估依据":history?"历史估算区间":change=="—"?"周额度估算样本":baseLabel+" → 近 "+hours+"h",14,sub),trend);
    compare.Margin=new Thickness(0,13,0,0);
    compare.ToolTip=new ToolTip{Content=S(selected,"comparison","等待模型和周额度记录"),FontSize=14};
    ToolTipService.SetShowDuration(compare,20000);
@@ -356,7 +419,7 @@ class MonitorApp : Application {
  }
  void ClearSession(){
    var keep=new Dict();
-   foreach(var k in new[]{"short","long","shortAt","longAt","shortReset","longReset","weeklyOnly"})
+   foreach(var k in new[]{"short","long","shortAt","longAt","shortReset","longReset","weeklyOnly","proWeekly","plan"})
      if(data.ContainsKey(k))keep[k]=data[k];
    data=keep;lastKey="";panelKey="";DrawBar();if(panel.IsVisible&&!standalone)DrawPanel();
  }
@@ -364,7 +427,10 @@ class MonitorApp : Application {
    RectI r; if(!GetWindowRect(host,out r)&&!standalone)return;
    var screen=(standalone||panel.IsVisible||IsZoomed(host))?Forms.Screen.FromHandle(standalone?hp:host).WorkingArea:System.Drawing.Rectangle.Empty;
    if(standalone){var pt=Forms.Cursor.Position;screen=Forms.Screen.FromPoint(pt).WorkingArea;}
-   double d=Scale(host);int right=r.r-(int)((162+Math.Min(offset,Math.Max(0,(r.r-r.l)/d-1000)))*d);
+   double d=Scale(host),width=(r.r-r.l)/d;
+   // Align to the conversation edge on wide windows, preserving narrow layouts.
+   double inset=162+Math.Min(32,Math.Max(0,width-975));
+   int right=r.r-(int)Math.Round((inset+Math.Min(offset,Math.Max(0,width-1000)))*d);
    if(!standalone){
     bool small=(r.r-r.l)/d<975;
     bool tiny=(r.r-r.l)/d<650;
@@ -408,16 +474,40 @@ class MonitorApp : Application {
    });
  }
  readonly LocalReader reader=new LocalReader();
+ bool syncing;string syncResult="";DateTime syncUntil;
+ Dict pendingQuota;long queriedAt;
+ void RefreshAccount(){
+   if(syncing)return;
+   syncing=true;long started=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+   if(panel.IsVisible)DrawPanel();
+   ThreadPool.QueueUserWorkItem(delegate{
+     Dict result=null;
+     try{
+       var psi=new ProcessStartInfo(nodePath,"--no-warnings quota.cjs"){WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,StandardOutputEncoding=System.Text.Encoding.UTF8};
+       using(var proc=Process.Start(psi)){
+         var output=proc.StandardOutput.ReadToEndAsync();
+         if(!proc.WaitForExit(18000))proc.Kill();
+         else if(proc.ExitCode==0)result=new JavaScriptSerializer().Deserialize<Dict>(output.Result);
+       }
+     }catch{}
+     Dispatcher.BeginInvoke(new Action(delegate{
+       pendingQuota=result;queriedAt=started;syncing=false;refresh=true;
+       syncResult=result!=null?"已同步":"仅本地";syncUntil=DateTime.UtcNow.AddSeconds(6);
+       Poll();
+     }));
+   });
+ }
  Dict bill;string billedId="",panelKey="";bool calculating;
- DateTime billedAt;
- void Bill(string id,string model,string thread){
-   calculating=true;
+ DateTime billedAt;long billedSnapshot;
+ void Bill(string id,string model,string thread,string plan){
+   calculating=true;long snapshot=L(data,"longAt");
    ThreadPool.QueueUserWorkItem(delegate{
      Dict result=new Dict{{"error",true}};
      try{
        string arg=System.Text.RegularExpressions.Regex.IsMatch(model,@"\A[a-zA-Z0-9._-]{1,80}\z")?model:"\"\"";
        Guid guid;if(Guid.TryParseExact(thread,"D",out guid))arg+=" "+guid.ToString("D");
        var psi=new ProcessStartInfo(nodePath,"--no-warnings forecast.cjs "+arg){WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,StandardOutputEncoding=System.Text.Encoding.UTF8};
+       psi.EnvironmentVariables["CODEX_MONITOR_PLAN"]=plan;
        using(var proc=Process.Start(psi)){
          var output=proc.StandardOutput.ReadToEndAsync();
          if(!proc.WaitForExit(125000))proc.Kill();
@@ -425,7 +515,7 @@ class MonitorApp : Application {
        }
      }catch{}
      Dispatcher.BeginInvoke(new Action(delegate{
-       calculating=false;bill=result;billedAt=DateTime.Now;billedId=id;
+       calculating=false;bill=result;billedAt=DateTime.Now;billedId=id;billedSnapshot=snapshot;
        if(panel.IsVisible)Poll();
      }));
    });
@@ -433,10 +523,11 @@ class MonitorApp : Application {
  void Poll(){
    if(request||(!allowed&&!panel.IsVisible))return;
    int n=seq;string current=title,selected=choice;bool force=refresh;
+   var account=pendingQuota;long stamp=queriedAt;pendingQuota=null;
    request=true;refresh=false;
    ThreadPool.QueueUserWorkItem(delegate{
      Dict result;
-     try{result=reader.Snapshot(current,selected,force);}
+     try{result=reader.Snapshot(current,selected,force,account,stamp);}
      catch{result=new Dict{{"status","日志暂不可用"}};}
      Dispatcher.BeginInvoke(new Action(delegate{
        request=false;if(n!=seq){Poll();return;}
@@ -446,13 +537,15 @@ class MonitorApp : Application {
        string thread=S(data,"id","");
        if(followedModel!=thread+"|"+model){followedModel=thread+"|"+model;modelChoice="";}
        string id=thread+"|"+model+"|"+S(data,"plan","")+"|"+(L(data,"longReset")/600000)+"|"+DateTime.Today.Ticks;
-       if(panel.IsVisible&&!calculating&&(force||bill==null||billedId!=id||(DateTime.Now-billedAt).TotalMinutes>=2))Bill(id,model,thread);
+       var age=(DateTime.Now-billedAt).TotalSeconds;
+       bool changed=billedSnapshot!=L(data,"longAt");
+       if(panel.IsVisible&&!calculating&&(force||bill==null||billedId!=id||age>=120||changed&&age>=20))Bill(id,model,thread,S(data,"plan",""));
        if(bill!=null&&billedId==id)data["bill"]=bill;
        data["loading"]=calculating;
-       string key=T("short")+T("long")+T("ctx")+T("speed")+T("active");
+       string key=T("short")+T("long")+T("ctx")+T("speed")+T("active")+T("weeklyOnly")+T("plan");
        if(key!=lastKey){lastKey=key;DrawBar();}
        if(panel.IsVisible){
-          string state=new JavaScriptSerializer().Serialize(data)+DateTime.Now.Minute;
+          string state=new JavaScriptSerializer().Serialize(data)+DateTime.Now.Minute+syncing+(DateTime.UtcNow<syncUntil?syncResult:"");
           if(panelKey!=state){DrawPanel();panelKey=state;Place();}
        }
      }));
@@ -517,9 +610,9 @@ class MonitorApp : Application {
    }
    if(ticks%300==0){bool wasDark=dark;Palette();if(wasDark!=dark){DrawBar();if(panel.IsVisible)DrawPanel();}}
    // The slow tick also recovers if Windows drops an event.
-   SyncHost(ticks%15==0);
+   if(ticks==1||ticks%5==0||locationHook==IntPtr.Zero&&allowed)SyncHost(ticks%15==0);
    if(!allowed)return;
-   if((DateTime.Now-probeTime).TotalSeconds>2.5)Probe();
+   if((DateTime.Now-probeTime).TotalSeconds>(lastFg==host||panel.IsVisible?2.5:12))Probe();
    if(ticks%15==0)Poll();
  }
  void Tray(){
@@ -559,8 +652,9 @@ class MonitorApp : Application {
  void Check(){
     Tick();if(!allowed){Shutdown(2);return;}
     OpenPanel(false);
+    if(Environment.GetCommandLineArgs().Contains("--check-quota"))RefreshAccount();
     var t=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};int count=0;
-    t.Tick+=(o,a)=>{count++;if((data.ContainsKey("bill")&&T("loading")=="False")||count>=22){
+    t.Tick+=(o,a)=>{count++;if((!syncing&&!refresh&&!request&&data.ContainsKey("bill")&&T("loading")=="False")||count>=28){
       t.Stop();Save(bar,"bar.png");Save(panel,"panel.png");
         if(Environment.GetCommandLineArgs().Contains("--check-switch")&&bill!=null&&bill.ContainsKey("variants")){
           var models=((Dict)bill["variants"]).Keys.ToArray();
