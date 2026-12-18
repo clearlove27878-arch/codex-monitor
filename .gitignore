@@ -1,4 +1,5 @@
 node_modules/
+.model-rates.json
 *.exe
 *.log
 *.png

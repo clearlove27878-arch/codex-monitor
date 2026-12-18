@@ -19,9 +19,11 @@ function prices(row){
 }
 function dateKey(d){return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
 function periods(now=new Date()){
-  let monday=new Date(now);monday.setDate(now.getDate()-(now.getDay()+6)%7);
-  let month=dateKey(now).slice(0,8)+'01',week=dateKey(monday);
-  return {today:dateKey(now),week,month,start:[week,month].sort()[0]};
+  // Calendar arithmetic keeps midnight boundaries correct through DST changes.
+  const back=n=>dateKey(new Date(now.getFullYear(),now.getMonth(),now.getDate()-n,12));
+  const today=back(0),week=back((now.getDay()+6)%7),month=today.slice(0,8)+'01';
+  const last7=back(6),last30=back(29);
+  return {today,week,month,last7,last30,start:month<last30?month:last30};
 }
 function money(p){return (p.missing.length?'≥ ':'')+'$'+p.amount.toFixed(2)}
 function cc(args){
@@ -30,17 +32,26 @@ function cc(args){
    try{resolve({row:JSON.parse(out),warn:/counted twice|missing parent/i.test(warn)})}catch(e){reject(e)}
  }));
 }
+function summarize(daily,p,current=null,warn=false){
+ const items=daily.map(r=>({date:r.date,...prices(r)})).filter(i=>i.date>=p.start&&i.date<=p.today);
+ const sum=since=>items.filter(i=>i.date>=since).reduce((s,i)=>({amount:s.amount+i.amount,missing:s.missing.concat(i.missing),fallback:s.fallback||i.fallback}),{amount:0,missing:[],fallback:false});
+ const all=sum(p.start),miss=[...new Set([...all.missing,...(current?.missing||[])])];
+ const result={session:current?money(current):'—',asOf:p.today,
+   note:[miss.length?'缺价 '+miss.join(', '):'',all.fallback||current?.fallback?'部分模型按近似价估算':'',warn?'分支记录可能重复':''].filter(Boolean).join(' · ')};
+ for(const key of ['day','week','month','last7','last30']){
+   const from=key==='day'?p.today:p[key];
+   result[key]=money(sum(from));
+   result[key+'Range']=from===p.today?from:from+' 至 '+p.today;
+ }
+ return result;
+}
 async function costs(id){
- const p=periods(),res=await cc(['daily','--since',p.start]);
- const items=res.row.daily.map(r=>({date:r.date,...prices(r)}));
- const sum=since=>items.filter(i=>i.date>=since&&i.date<=p.today).reduce((s,i)=>({amount:s.amount+i.amount,missing:s.missing.concat(i.missing),fallback:s.fallback||i.fallback}),{amount:0,missing:[],fallback:false});
+ const p=periods(),res=await cc(['daily','--since',p.start,'--until',p.today]);
  let current=null,w=res.warn;
  if(id)try{
    const x=await cc(['session','--id',id]);current=prices(x.row);w||=x.warn;
  }catch{}
- const all=sum(p.start),miss=[...new Set([...all.missing,...(current?.missing||[])])];
- return {day:money(sum(p.today)),week:money(sum(p.week)),month:money(sum(p.month)),session:current?money(current):'—',
- note:[miss.length?'缺价 '+miss.join(', '):'',all.fallback||current?.fallback?'部分模型按近似价估算':'',w?'分支记录可能重复':''].filter(Boolean).join(' · ')};
+ return summarize(res.row.daily,p,current,w);
 }
 function event(s,r){
  const p=r.payload||{},t=Date.parse(r.timestamp);
@@ -156,7 +167,7 @@ function snapshot({title='',choice='',open=false,refresh=false}){
  }
  return o;
 }
-module.exports={event,prices,periods,snapshot,update,costs};
+module.exports={event,prices,periods,summarize,snapshot,update,costs};
 if(require.main===module&&process.argv[2]==='--cost'){
  costs(process.argv[3]||'').then(x=>console.log(JSON.stringify(x))).catch(()=>{process.exitCode=1});
 }else if(require.main===module){

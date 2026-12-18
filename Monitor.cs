@@ -200,6 +200,26 @@ class MonitorApp : Application {
    var num=Txt(value,value.Length>10?15:17,color,true);num.Margin=new Thickness(0,3,0,0);num.ToolTip=value;cell.Children.Add(num);
    return cell;
  }
+ static string ShortTitle(string text){
+   var clean=System.Text.RegularExpressions.Regex.Replace(text??"",@"\s+"," ").Trim();
+   if(clean=="")return "对话";
+   var chars=new StringInfo(clean);
+   return chars.LengthInTextElements>11?chars.SubstringByTextElements(0,11)+"…":clean;
+ }
+ static StackPanel CostCell(string label,string value,string detail,bool projection=false){
+   var cell=new StackPanel{ToolTip=detail};
+   cell.Children.Add(Txt(label,14,sub));
+   var amount=Txt(value,value.Length>8?15:17,projection?accent:ink,true);amount.Margin=new Thickness(0,3,0,0);
+   cell.Children.Add(amount);return cell;
+ }
+ string modelChoice="",followedModel="";
+ static string ModelLabel(string model){
+   return model.Replace("gpt-","").Replace("-astra"," Astra").Replace("-sol"," Sol").Replace("-terra"," Terra").Replace("-luna"," Luna");
+ }
+ void CycleEstimate(string[] models,string current){
+   modelChoice=models[(Array.IndexOf(models,current)+1)%models.Length];
+   DrawPanel();Place();
+ }
  void DrawPanel(){
    var p=new StackPanel{Width=422};
    var head=new StackPanel();
@@ -220,9 +240,18 @@ class MonitorApp : Application {
    if(model.StartsWith("gpt-"))name.Text=model.Replace("gpt-","GPT-").Replace("-astra"," Astra").Replace("-luna"," Luna").Replace("-sol"," Sol");
    object opt;
    if(data.TryGetValue("options",out opt)&&((System.Collections.IList)opt).Count>1){
-     var opts=((System.Collections.IEnumerable)opt).Cast<object>().ToArray();int i=Array.FindIndex(opts,x=>S((Dict)x,"id")==T("id"));
-     var swap=ControlLink(i<0?"选择分支  ›":"分支  "+T("id").Substring(30)+"  ⇄",()=>{choice=S((Dict)opts[(i+1)%opts.Length],"id");seq++;Poll();});
-     swap.ToolTip=i<0?"切换同名会话":S((Dict)opts[i],"label");body.Children.Add(Pair(name,swap));
+     var opts=((System.Collections.IEnumerable)opt).Cast<Dict>().OrderBy(x=>S(x,"id"),StringComparer.Ordinal).ToArray();
+     int i=Array.FindIndex(opts,x=>S(x,"id")==T("id"));
+     string pos=i<0?"选择分支":(i+1)+"/"+opts.Length;
+     var swap=ControlLink("",()=>{
+       choice=S(opts[(i+1)%opts.Length],"id");seq++;Poll();
+     });
+     swap.MaxWidth=229;
+     var branch=Pair(Txt(ShortTitle(title),14,accent,true),Txt("  "+pos+"  ⇄",14,accent,true));
+     swap.Child=branch;
+     var created=i<0?"":S(opts[i],"label","").Split('·')[0].Trim();
+     swap.ToolTip=title+(created==""?"":"\n创建时间  "+created)+"\n点击切换同名会话";
+     body.Children.Add(Pair(name,swap));
    }else body.Children.Add(name);
    var usage=Pair(Txt("上下文占用  "+T("ctx"),14,sub),Txt(N(data,"used")+" / "+N(data,"max"),14,sub));
    usage.Margin=new Thickness(0,10,0,7);body.Children.Add(usage);
@@ -240,10 +269,36 @@ class MonitorApp : Application {
    body.Children.Add(Pair(Txt((T("active")=="True"?"本轮":"上轮")+"均速   "+T("speed")+" t/s",14,sub),Txt("上轮首字   "+T("ttft"),14,sub)));
    Gap(body);
    var bill=data.ContainsKey("bill")?data["bill"] as Dict:null;
-   string status=T("loading")=="True"?"计算中":S(bill,"error")=="True"?"统计失败":"USD";
-   body.Children.Add(Pair(Txt("API 标准价估算",16,ink,true),Txt(status,14,sub)));
-   var costs=Columns(Metric("本对话",S(bill,"session"),accent),Metric("今天",S(bill,"day"),ink),Metric("本周",S(bill,"week"),ink),Metric("本月",S(bill,"month"),ink));
+   var variants=bill!=null&&bill.ContainsKey("variants")?bill["variants"] as Dict:null;
+   var selected=bill;
+   var selector=Row();
+   if(variants!=null&&variants.Count>0){
+     var models=variants.Keys.ToArray();
+     string current=variants.ContainsKey(modelChoice)?modelChoice:S(bill,"current",models[0]);
+     selected=variants[current] as Dict;
+     var switcher=ControlLink(ModelLabel(current)+"   ⇄",()=>CycleEstimate(models,current));
+     switcher.Padding=new Thickness(6,0,0,0);switcher.MaxWidth=175;
+     switcher.ToolTip="切换周额度和月均估算模型，不改变对话模型";
+     selector.Children.Add(switcher);
+   }else selector.Children.Add(Txt(T("loading")=="True"?"估算中":S(bill,"error")=="True"?"无法读取":"USD",14,sub));
+   body.Children.Add(Pair(Txt("API 标准价估算",16,ink,true),selector));
+   var detail=S(selected,"basis",S(selected,"reason","按相同模型和套餐的额度消耗估算"));
+   var costs=Columns(CostCell("本对话",S(bill,"session"),"本对话已用量，按每次请求的模型折算"),
+     CostCell("今天",S(bill,"day"),"本机所有对话从今天零点至今的用量折算"),
+     CostCell("预计每周",S(selected,"week"),detail,true),CostCell("预计月均",S(selected,"month"),detail,true));
    costs.Margin=new Thickness(0,12,0,0);body.Children.Add(costs);
+   string change=S(selected,"change"),hours=S(selected,"hours");
+   bool history=hours=="—"&&S(selected,"range")!="—";
+   var trend=Row();
+   if(change!="—"){
+     trend.Children.Add(Txt(S(bill,"before")+"  →  "+S(bill,"after")+"    ",15,ink,true));
+     trend.Children.Add(Txt(change,15,change.StartsWith("-")?red:change.StartsWith("+")?green:ink,true));
+   }else trend.Children.Add(Txt(history?S(selected,"range"):T("loading")=="True"?"估算中":"样本不足",14,sub));
+   var compare=Pair(Txt(history?"历史估算区间":change=="—"?"周额度估值变化":"周额度  发布初 → 近 "+hours+"h",14,sub),trend);
+   compare.Margin=new Thickness(0,13,0,0);
+   compare.ToolTip=new ToolTip{Content=S(selected,"comparison","等待模型和周额度记录"),FontSize=14};
+   ToolTipService.SetShowDuration(compare,20000);
+   body.Children.Add(compare);
    var sc=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,MaxHeight=Math.Max(215,WorkHeight()-88)};
    var box=Box(sc,paper,17,0,0);box.BorderBrush=B(track);box.BorderThickness=new Thickness(1);
    var old=panel.Content as Border;
@@ -253,7 +308,7 @@ class MonitorApp : Application {
  double Scale(IntPtr h){uint d=GetDpiForWindow(h);return d>0?d/96.0:1;}
  double WorkHeight(){return Forms.Screen.FromHandle(standalone?hp:host).WorkingArea.Height/Scale(standalone?hp:host);}
  void OpenPanel(bool solo){standalone=solo;panel.Topmost=true;DrawPanel();panel.Show();panel.UpdateLayout();Place();Poll();}
- void HidePanel(){panel.Hide();panel.Content=null;panelKey="";standalone=false;}
+ void HidePanel(){panel.Hide();panel.Content=null;panelKey="";modelChoice="";standalone=false;}
  static void Move(IntPtr h,int x,int y){
    RectI r;if(!GetWindowRect(h,out r)||r.l!=x||r.t!=y)SetWindowPos(h,IntPtr.Zero,x,y,0,0,NoSize|NoZOrder|NoActivate|NoOwnerZOrder);
  }
@@ -355,17 +410,18 @@ class MonitorApp : Application {
  readonly LocalReader reader=new LocalReader();
  Dict bill;string billedId="",panelKey="";bool calculating;
  DateTime billedAt;
- void Bill(string id){
+ void Bill(string id,string model,string thread){
    calculating=true;
    ThreadPool.QueueUserWorkItem(delegate{
      Dict result=new Dict{{"error",true}};
      try{
-       Guid parsed;
-       string arg=Guid.TryParse(id,out parsed)?parsed.ToString():"";
-       var psi=new ProcessStartInfo(nodePath,"--no-warnings metrics.cjs --cost "+arg){WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,StandardOutputEncoding=System.Text.Encoding.UTF8};
+       string arg=System.Text.RegularExpressions.Regex.IsMatch(model,@"\A[a-zA-Z0-9._-]{1,80}\z")?model:"\"\"";
+       Guid guid;if(Guid.TryParseExact(thread,"D",out guid))arg+=" "+guid.ToString("D");
+       var psi=new ProcessStartInfo(nodePath,"--no-warnings forecast.cjs "+arg){WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,StandardOutputEncoding=System.Text.Encoding.UTF8};
        using(var proc=Process.Start(psi)){
+         var output=proc.StandardOutput.ReadToEndAsync();
          if(!proc.WaitForExit(125000))proc.Kill();
-         else if(proc.ExitCode==0)result=new JavaScriptSerializer().Deserialize<Dict>(proc.StandardOutput.ReadToEnd());
+         else if(proc.ExitCode==0)result=new JavaScriptSerializer().Deserialize<Dict>(output.Result);
        }
      }catch{}
      Dispatcher.BeginInvoke(new Action(delegate{
@@ -384,8 +440,13 @@ class MonitorApp : Application {
      catch{result=new Dict{{"status","日志暂不可用"}};}
      Dispatcher.BeginInvoke(new Action(delegate{
        request=false;if(n!=seq){Poll();return;}
-       data=result;string id=S(data,"id","");
-       if(panel.IsVisible&&!calculating&&(force||bill==null||billedId!=id||(DateTime.Now-billedAt).TotalMinutes>=2))Bill(id);
+       data=result;
+       string model=S(data,"status","");
+       if(!model.StartsWith("gpt-",StringComparison.OrdinalIgnoreCase))model="";
+       string thread=S(data,"id","");
+       if(followedModel!=thread+"|"+model){followedModel=thread+"|"+model;modelChoice="";}
+       string id=thread+"|"+model+"|"+S(data,"plan","")+"|"+(L(data,"longReset")/600000)+"|"+DateTime.Today.Ticks;
+       if(panel.IsVisible&&!calculating&&(force||bill==null||billedId!=id||(DateTime.Now-billedAt).TotalMinutes>=2))Bill(id,model,thread);
        if(bill!=null&&billedId==id)data["bill"]=bill;
        data["loading"]=calculating;
        string key=T("short")+T("long")+T("ctx")+T("speed")+T("active");
@@ -501,6 +562,10 @@ class MonitorApp : Application {
     var t=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};int count=0;
     t.Tick+=(o,a)=>{count++;if((data.ContainsKey("bill")&&T("loading")=="False")||count>=22){
       t.Stop();Save(bar,"bar.png");Save(panel,"panel.png");
+        if(Environment.GetCommandLineArgs().Contains("--check-switch")&&bill!=null&&bill.ContainsKey("variants")){
+          var models=((Dict)bill["variants"]).Keys.ToArray();
+          CycleEstimate(models,S(bill,"current"));panel.UpdateLayout();Save(panel,"panel-switch.png");
+        }
       RectI r,b,p;GetWindowRect(host,out r);GetWindowRect(hb,out b);GetWindowRect(hp,out p);
       File.WriteAllText(System.IO.Path.Combine(dir,"geometry.txt"),String.Format("scale={0} host={1}x{2} bar=({3},{4})-({5},{6}) panel=({7},{8})-({9},{10})",Scale(host),r.r-r.l,r.b-r.t,b.l-r.l,b.t-r.t,b.r-r.l,b.b-r.t,p.l-r.l,p.t-r.t,p.r-r.l,p.b-r.t));
       Shutdown();

@@ -22,6 +22,7 @@ sealed class LocalReader {
   public bool busy;
  }
  class Limit { public long time,reset;public double left;public bool unlimited; }
+ string plan="";
  Limit shortQ=new Limit(),longQ=new Limit();
  readonly Dictionary<string,string> names=new Dictionary<string,string>();
  readonly Dictionary<string,Log> cache=new Dictionary<string,Log>();
@@ -73,6 +74,7 @@ sealed class LocalReader {
   if(id!=""&&!id.Equals("codex",StringComparison.OrdinalIgnoreCase))return;
   if(!limits.ContainsKey("primary")&&!limits.ContainsKey("secondary")&&Field(limits,"plan_type","planType")=="")return;
   // One account snapshot replaces both windows, including a removed Plus window.
+  plan=Field(limits,"plan_type","planType");
   shortQ=new Limit{time=at};longQ=new Limit{time=at};
   Quota(Obj(limits,"primary"));Quota(Obj(limits,"secondary"));
  }
@@ -144,7 +146,7 @@ sealed class LocalReader {
   foreach(var l in active)try{Read(l);cache[l.path]=l;}catch(IOException){}catch(UnauthorizedAccessException){}
   var s=sel??new Log();bool live=s.busy&&s.live>=0;double speed=live?s.live:s.speed;
   var result=new Dict{
-   {"id",s.id??""},{"active",live},{"status",sel!=null?s.model??"当前对话":title==""?"未识别对话":options.Count==0?"未匹配本地会话":"请选择同名对话"},
+   {"plan",plan},{"id",s.id??""},{"active",live},{"status",sel!=null?s.model??"当前对话":title==""?"未识别对话":options.Count==0?"未匹配本地会话":"请选择同名对话"},
    {"options",options.Select(x=>new Dict{{"id",x.id},{"label",Label(x)}}).ToArray()},
    {"speed",speed<0?"—":speed.ToString("0.0")},{"ttft",s.ttft<0?"—":s.ttft.ToString("0.00")+" s"},
    {"ctx",s.max>0?Math.Round(100.0*s.used/s.max,MidpointRounding.AwayFromZero)+"%":"—"},{"total",s.total}};

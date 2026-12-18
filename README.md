@@ -6,29 +6,29 @@
 
 ![Codex Monitor 监控栏，示例数据](docs/sample-bar.png)
 
-Codex Monitor 是一个独立的 Windows 桌面工具。它将监控栏贴在 Codex 窗口右上角，由 Windows 窗口事件驱动，拖动或缩放时跟随窗口。切换到其他页面或应用时，只要 Codex 标题栏仍可见，监控栏就会留在原位。点击监控栏，可以查看额度重置时间、缓存命中率、首字延迟，以及本次对话、今天、本周和本月的 API 等价费用。
+Codex Monitor 是一个独立的 Windows 桌面工具。它将监控栏贴在 Codex 窗口右上角，由 Windows 窗口事件驱动，拖动或缩放时跟随窗口。切换到其他页面或应用时，只要 Codex 标题栏仍可见，监控栏就会留在原位。点击监控栏，可以查看额度重置时间、缓存命中率、首字延迟、本对话和今天的 API 等价值、用满额度时的每周与月均估值，以及模型发布初期和近期的对比。
 
 <img src="docs/sample-panel.png" alt="展开后的额度、会话用量与费用面板，使用模拟数据" width="424">
 
-以上图片均为模拟数据。项目独立开发，与 OpenAI 无隶属关系。
+以上为早期版本的模拟数据示例。项目独立开发，与 OpenAI 无隶属关系。
 
 ## 从源码运行
 
-适用于 Windows x64。需要 .NET Framework 4.8 和 PowerShell。费用统计还需要 Node.js 与 npm，开发时使用 Node.js 24。界面为中文。
+适用于 Windows x64。需要 .NET Framework 4.8 和 PowerShell。估价需要 Node.js 24，支持普通和 Zstandard 压缩日志。界面为中文。
 
 下载并解压仓库，或使用 Git 克隆。在项目根目录打开 PowerShell，依次运行以下命令。
 
 ```powershell
-npm.cmd ci --ignore-scripts --no-audit --no-fund
 .\build.ps1
 .\CodexMonitor.exe
 ```
 
-首次安装依赖需要联网。构建脚本使用系统自带的 C# 编译器。若只看监控栏，可跳过 npm 安装，费用统计将不可用。请将生成的程序与 `metrics.cjs`、`node_modules` 保留在同一目录。
+构建脚本使用系统自带的 C# 编译器。请将程序与 `forecast.cjs`、`model-rates.cjs` 放在同一目录。可选的历史查询工具 `node metrics.cjs --cost` 需要先运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund` 安装 ccusage。
 
 - 首次使用时将 Codex 切到前台。并排工作时，监控栏跟随 Codex 的窗口层级。想让它显示在其他应用上方，可在右键菜单勾选「切换应用时保持置顶」，本次运行有效。最小化 Codex 时监控栏会收起，恢复窗口时重新显示。
 - 窗口变窄时自动精简指标，宽度小于 425 个设备独立像素时收起。没有匹配对话的页面保留全局额度，当前对话读数显示为横线。
-- 单击监控栏展开面板，按 Esc 收起。遇到同名会话，点击分支编号切换，悬停可查看创建时间。
+- 单击监控栏展开面板，按 Esc 收起。遇到同名会话，点击右侧的对话简称切换。序号区分同名会话，悬停可查看完整标题和创建时间。
+- 点击「API 标准价估算」右侧的模型名 ⇄，在当前模型、6.3 Astra 与 6.2 Sol 之间切换。切换只影响周、月估值和发布初期对比，保留本对话与今天的实际用量折算。重新展开时跟随当前对话模型。
 - 右键监控栏或托盘图标可调整位置、暂停显示、退出或选择登录时启动。自启默认关闭。卸载前取消勾选自启并退出，再移除项目目录。
 
 ## 随 Codex 启动（可选）
@@ -47,13 +47,19 @@ Windows 打包版用户可以在编译完成、至少打开过一次 Codex 后�
 | 上下文 | 最近一次用量除以模型上下文上限的估计值。 |
 | t/s | 本轮累计输出除以已记录的耗时，包含工具调用与等待。新数据到达前可能显示上一轮均速。 |
 | 缓存命中率 | 会话累计缓存输入量除以累计输入总量。输入已含缓存，输入为零时显示 —。 |
-| API 标准价估算 | 按本地时区统计，周一为一周起点。订阅额度的重置时间独立计算。美元数值只是按 API 价格折算的参考值，不能用来核对实际扣款。 |
+| 本对话、今天 | 分别汇总当前对话和本地零点至今的所有对话。按响应 ID 去重，每次请求独立定价。缺价时仅显示已知部分的下限，缺少可用记录时显示 —。 |
+| 预计每周、预计月均 | 按同套餐、同模型的 API 等价值除以消耗的周额度百分点，再乘 100 推算用满一周的等价值。月均按未取整周估值乘 52/12。优先看近 48 小时，其次 24 小时，仍不足时取近 14 天内最多三个可用区间。 |
+| 周额度变化 | 取模型发布日之后的三个完整自然日作为基准，与基准结束后的近 48 小时比较。仅有一天可用时显示 24 小时。悬停查看两种估值、每 1% 的折算金额和基准日期。负值表示近期每 1% 折算金额降低。 |
 
-展开详情时按需运行 ccusage，使用离线标准价格并缓存两分钟。对缺少定价的 GPT-6.2 Astra 和 GPT-6.3 Astra，按[公开价格](https://openai.com/index/introducing-gpt-6-3-astra/)补算，每百万非缓存输入、缓存输入和输出分别为 8、0.40 和 40 美元。其他缺价项目用 ≥ 提示。历史日志缺失、分支回放、近似定价和价格变化都可能影响结果。
+按额度重置和模型切换分段，只计算首末快照之间的请求，每个有效区间至少消耗 10 个百分点。同一对快照内混用模型、切换套餐、缺少定价或样本不足时排除不可比区间。若近期用量不足，面板标明历史估算区间，无有效数据时显示 —。比较窗口与基准不重叠。由于[共享额度](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)、其他设备、整数百分比和本地记录缺失，估值会波动，无法据此确定官方限额或实际账单。
+
+采用文本 API 标准价格，每百万非缓存输入、缓存输入和输出分别为 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 及 6.2 Astra 的 8、0.40、40 美元和 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) 的 2、0.10、10 美元。单次输入超过 272,000 时整次请求的输入与缓存单价翻倍，输出单价乘 1.5。展开时按需计算，结果缓存两分钟，点刷新可重算。
 
 ## 数据与兼容性
 
-WPF 独立窗口通过 Windows UI Automation 匹配所跟随窗口的对话标题。程序从 `CODEX_HOME` 或用户目录下的 `.codex` 读取 `session_index.jsonl` 和活动会话日志。监控栏增量解析未压缩的 JSONL，历史费用由 ccusage 计算。无需输入 API 密钥、导入 Cookie、开启调试端口或修改 Codex 安装文件。
+WPF 独立窗口通过 Windows UI Automation 匹配所跟随窗口的对话标题。程序从 `CODEX_HOME` 或用户目录下的 `.codex` 读取 `session_index.jsonl` 和活动会话日志。监控栏增量解析未压缩的 JSONL，展开时由 Node.js 流式读取用量和额度快照。无需输入 API 密钥、导入 Cookie、开启调试端口或修改 Codex 安装文件。
+
+内置模型按北京时间的发布日计算，6.3 Astra 的基准为 2026 年 12 月 13 至 15 日。遇到没有内置价格的 GPT 模型时，程序尝试下载 [models.dev 公开目录](https://models.dev/api.json)，本地缓存 OpenAI 模型的价格和发布日期，按目录日期次日开始计算。请求仅使用固定网址，不发送模型名、会话或额度。设置环境变量 `CODEX_MONITOR_OFFLINE=1` 可禁用下载。目录缺失或定价格式无法识别时不会套用旧模型的价格。
 
 读数来自本地日志。跨设备使用、切换账户或升级套餐后请等新快照写入。客户端窗口结构和日志格式变化可能需要适配。提交问题时请勿上传原始日志、认证文件或未经脱敏的界面截图。
 
@@ -62,7 +68,7 @@ WPF 独立窗口通过 Windows UI Automation 匹配所跟随窗口的对话标�
 下列测试使用模拟记录，可在没有真实 Codex 会话的情况下运行。
 
 ```powershell
-node --test metrics.test.cjs
+node --test metrics.test.cjs forecast.test.cjs
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /r:System.Web.Extensions.dll ReaderCheck.cs LocalReader.cs
 node compat-check.cjs
 ```
@@ -73,7 +79,7 @@ node compat-check.cjs
 
 | 项目 | 用途 |
 | --- | --- |
-| [ccusage](https://github.com/ccusage/ccusage) | 运行时依赖。使用 Codex 的 daily 和 session 命令统计历史用量与费用。 |
+| [ccusage](https://github.com/ccusage/ccusage) | 作为可选命令行工具，使用 daily 和 session 查询历史用量。 |
 | [Lucide](https://github.com/lucide-icons/lucide) | 使用 Activity 图标的矢量路径，保留[原许可](Lucide-LICENSE.txt)。 |
 | [CodexBar](https://github.com/steipete/CodexBar) | 参考常驻额度指示器和点击展开的交互方式。 |
 | [Tremor](https://github.com/tremorlabs/tremor) | 参考仪表盘的指标分组与进度可视化，界面由 WPF 绘制。 |
