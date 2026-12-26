@@ -12,7 +12,7 @@ function fixture(t){
  const starts=[];
  async function read(version='v1',name=file){
    const c=createCache(target,version);
-   const result=await c.read(name,fs.statSync(name),(f,start,end)=>{starts.push(start);return scanFile(f,start,end)});
+   const result=await c.read(name,fs.statSync(name),(f,start,end,tier)=>{starts.push(start);return scanFile(f,start,end,tier)});
    c.finish();return result;
  }
  return {file,target,starts,read};
@@ -25,6 +25,22 @@ test('private cache, no rescan, partial line, new bytes only, pricing invalidati
  fs.appendFileSync(file,row(2).slice(48));assert.equal((await read()).length,2);
  assert.deepEqual(starts,[0,Buffer.byteLength(row(1))]);
  assert.equal((await read('v2')).length,2);assert.equal(starts.at(-1),0);
+});
+test('Fast settings are file-local, survive incremental reads, and change only after complete settings rows',async t=>{
+ const {file,read}=fixture(t);
+ const setting=tier=>JSON.stringify({timestamp:'2026-12-18T06:00:00Z',type:'event_msg',payload:{
+   type:'thread_settings_applied',thread_settings:{service_tier:tier}}})+'\n';
+ fs.writeFileSync(file,row(1)+setting('priority'));
+ assert.equal((await read())[0].mode,null);
+ const normal=setting('default');
+ fs.appendFileSync(file,row(2)+normal.slice(0,-5));
+ const first=await read();assert.equal(first[1].mode,1);
+ fs.appendFileSync(file,normal.slice(-5)+row(3)+setting(null)+row(4));
+ const all=await read();assert.deepEqual(all.map(x=>x.mode),[null,1,0,null]);
+ assert.deepEqual(await read(),all);
+ assert.deepEqual((await scanFile(file,0,fs.statSync(file).size)).events,all);
+ fs.writeFileSync(file+'.zst',z.zstdCompressSync(Buffer.from(row(1)+setting('fast')+row(2))));
+ assert.deepEqual((await read('v1',file+'.zst')).map(x=>x.mode),[null,1]);
 });
 test('truncation, same size edits, rewrite then growth, invalid cache and deletion',async t=>{
  const {file,target,starts,read}=fixture(t);
@@ -53,4 +69,18 @@ test('trim only the incomplete edge bins in a dense run, not 5h or actual costs'
  events.push({t:now-3,model,id:'tail',price:9,tokens:1},{t:now-1,plan:'plus',used:12,end:now+3600000});
  const r=estimate(events,model,now);
  assert.equal(r.week,'≈ $100');assert.equal(r.points,11);assert.equal(r.tokens,5500);
+});
+test('gzip migration preserves all rows and incrementality, damaged data is rebuilt',async t=>{
+ const {file,target,starts,read}=fixture(t);
+ fs.writeFileSync(file,Array.from({length:320},(_,n)=>row(n)).join(''));
+ const all=await read(),packed=fs.readFileSync(target),legacy=z.gunzipSync(packed);
+ assert.ok(packed.length<legacy.length/2);
+ fs.writeFileSync(target,legacy);
+ assert.deepEqual(await read(),all);assert.deepEqual(starts,[0]);
+ assert.deepEqual(z.gunzipSync(fs.readFileSync(target)),legacy);
+ const cut=fs.statSync(file).size;
+ fs.appendFileSync(file,row(320));assert.equal((await read()).length,321);
+ assert.deepEqual(starts,[0,cut]);
+ fs.writeFileSync(target,packed.subarray(0,-5));assert.equal((await read()).length,321);
+ assert.deepEqual(starts,[0,cut,0]);
 });

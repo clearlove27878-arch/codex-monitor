@@ -11,7 +11,9 @@ using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
@@ -49,16 +51,16 @@ class MonitorApp : Application {
  static string dir=AppDomain.CurrentDomain.BaseDirectory;
  static string S(Dict d,string k,string def="—"){object v;return d!=null&&d.TryGetValue(k,out v)&&v!=null?v.ToString():def;}
  static long L(Dict d,string k){long x;long.TryParse(S(d,k),out x);return x;}
- static string N(Dict d,string k){return S(d,k)=="—"?"—":L(d,k).ToString(CultureInfo.InvariantCulture);}
+ static string N(Dict d,string k){return S(d,k)=="—"?"—":L(d,k).ToString("N0",CultureInfo.InvariantCulture);}
  static readonly Dictionary<string,Brush> brushes=new Dictionary<string,Brush>();
  static Brush B(string s){Brush b;if(!brushes.TryGetValue(s,out b)){b=(Brush)new BrushConverter().ConvertFromString(s);b.Freeze();brushes[s]=b;}return b;}
- static LinearGradientBrush Surface(string a,string b){
-   return new LinearGradientBrush(((SolidColorBrush)B(a)).Color,((SolidColorBrush)B(b)).Color,90);
- }
  static string ink,sub,paper,track,accent,green,orange,red,soft;
  static bool dark;
  static void Palette(){
-   dark=Convert.ToInt32(Reg.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1))==0;
+   ApplyPalette(Convert.ToInt32(Reg.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1))==0);
+ }
+ static void ApplyPalette(bool useDark){
+   dark=useDark;
    ink=dark?"#F4F6F9":"#202632";sub=dark?"#C2CDDB":"#495568";paper=dark?"#202329":"#FFFFFF";track=dark?"#404753":"#DFE5EB";
    accent=dark?"#ADBDFF":"#435AC4";green=dark?"#61D3B0":"#107B62";orange=dark?"#FFBF76":"#A75109";red=dark?"#FF9393":"#C23840";soft=dark?"#292F39":"#F3F6FA";
  }
@@ -82,15 +84,16 @@ class MonitorApp : Application {
    b.MouseLeftButtonUp+=(o,e)=>{e.Handled=true;action();};return b;
  }
  static double Percent(string t){double n;return double.TryParse(t.TrimEnd('%'),NumberStyles.Float,CultureInfo.InvariantCulture,out n)?Math.Min(100,Math.Max(0,n)):0;}
- static string Shade(string t){return t=="—"||t=="∞"?sub:Percent(t)<=10?red:Percent(t)<=30?orange:green;}
- static LinearGradientBrush Violet(bool lightSurface){
+ static string Shade(string t){return t=="—"||t=="∞"?sub:Percent(t)<=10?red:Percent(t)<=30?orange:dark?"#8FC8B6":"#458474";}
+ static LinearGradientBrush Violet(){
    var b=new LinearGradientBrush{StartPoint=new Point(0,.8),EndPoint=new Point(1,.2)};
-   b.GradientStops.Add(new GradientStop(lightSurface?Color.FromRgb(76,80,223):Color.FromRgb(117,201,255),0));
-   b.GradientStops.Add(new GradientStop(lightSurface?Color.FromRgb(115,49,223):Color.FromRgb(174,128,255),.46));
-   b.GradientStops.Add(new GradientStop(lightSurface?Color.FromRgb(189,35,169):Color.FromRgb(255,146,225),1));
+   b.GradientStops.Add(new GradientStop(Color.FromRgb(117,201,255),0));
+   b.GradientStops.Add(new GradientStop(Color.FromRgb(174,128,255),.46));
+   b.GradientStops.Add(new GradientStop(Color.FromRgb(255,146,225),1));
    b.Freeze();return b;
  }
- static readonly Brush violetLight=Violet(true),violetDark=Violet(false);
+ static readonly Brush violetDark=Violet();
+ static Brush BarViolet(){return B(dark?"#C0B4D9":"#796B9E");}
  // Leave room around both semicircles so DPI rounding cannot clip the stroke.
  static readonly Geometry barLoop=Geometry.Parse(
    "M 6,1.5 C 8.4,1.5 9.7,3.9 11.5,6 S 14.6,10.5 17,10.5 "+
@@ -99,7 +102,7 @@ class MonitorApp : Application {
    "M 12.5,4 C 17.5,4 21,8.5 25,13 S 32.5,22 37.5,22 "+
    "A 9,9 0 0 0 37.5,4 C 32.5,4 29,8.5 25,13 S 17.5,22 12.5,22 A 9,9 0 0 1 12.5,4 Z");
  static FrameworkElement InfinityMark(bool small){
-   var stroke=small&&!dark?violetLight:violetDark;
+   var stroke=small?BarViolet():violetDark;
    return new System.Windows.Shapes.Path{Data=small?barLoop:dialLoop,Stroke=stroke,StrokeThickness=small?2.3:3.8,
      Stretch=Stretch.None,StrokeLineJoin=PenLineJoin.Round,Width=small?23:50,Height=small?12:26,
      VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,
@@ -107,7 +110,7 @@ class MonitorApp : Application {
  }
  static FrameworkElement Ring(string t,string color){
    var g=new Grid{Width=15,Height=15,Margin=new Thickness(0,0,8,0)};
-   g.Children.Add(new Ellipse{Stroke=B(track),StrokeThickness=2.5});
+   g.Children.Add(new Ellipse{Stroke=B(dark?"#535A67":"#CDD1D7"),StrokeThickness=2.5});
    var n=Percent(t);
    if(n>0){
     double r=6.25,rad=Math.Min(99.99,n)*Math.PI/50;
@@ -120,7 +123,7 @@ class MonitorApp : Application {
  }
  Window bar,panel;IntPtr hb,hp,host,lastFg;bool allowed,paused,compact,request,probing,refresh,standalone;
  int ticks,seq;string title="",choice="",seed="",lastKey="",nodePath;
- Dict data=new Dict();Forms.NotifyIcon tray;
+ Dict data=new Dict();Forms.NotifyIcon tray;Forms.ContextMenuStrip menu;bool trayRequested;
  DispatcherTimer timer; DateTime probeTime;int offset;
  Window Overlay(){
    var w=new Window{WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,ShowActivated=false,Topmost=false,SizeToContent=SizeToContent.WidthAndHeight,FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI"),UseLayoutRounding=true,Left=-10000,Top=-10000};
@@ -129,36 +132,98 @@ class MonitorApp : Application {
    return w;
  }
  string T(string k){return S(data,k);}
- void DrawBar(){
+ // Keep one native button across live updates so refreshing a number never breaks mouse capture.
+ const double BarPad=9;
+ sealed class MonitorButton:Button {
+   readonly SolidColorBrush fill=new SolidColorBrush();
+   readonly TranslateTransform travel=new TranslateTransform();
+   readonly DropShadowEffect shadow=new DropShadowEffect{BlurRadius=7,ShadowDepth=2,Direction=270,Color=Color.FromRgb(14,20,34),Opacity=0};
+   readonly Border values=Box(null,"Transparent",10,.33,3.33);
+   bool night;
+   public MonitorButton(){
+     Focusable=false;Cursor=Cursors.Hand;
+     values.BorderThickness=new Thickness(.67);
+     Template=new ControlTemplate(typeof(Button)){VisualTree=new FrameworkElementFactory(typeof(ContentPresenter))};
+     var layers=new Grid{RenderTransform=travel};
+     layers.Children.Add(new Border{Background=fill,CornerRadius=new CornerRadius(10),Effect=shadow,IsHitTestVisible=false});
+     layers.Children.Add(values);Content=layers;
+     MouseEnter+=(o,e)=>State(true,IsPressed,true);
+     MouseLeave+=(o,e)=>State(false,false,true);
+     night=dark;State(false,false,false);
+   }
+   public void UpdateValues(UIElement row){
+     values.Child=row;
+     if(night!=dark){night=dark;State(IsMouseOver,IsPressed,false);}
+   }
+   protected override void OnIsPressedChanged(DependencyPropertyChangedEventArgs e){
+     base.OnIsPressedChanged(e);State(IsMouseOver,IsPressed,true);
+   }
+   void State(bool hover,bool down,bool animate){
+     // The light Codex title bar is #F5F6FB. Use a slightly lighter flat face at rest.
+     string bg=night?(down?"#30343C":hover?"#414650":"#393D46"):(down?"#EBEEF5":hover?"#FDFEFF":"#FAFBFE");
+     values.BorderBrush=B(night?"#494E5A":down?"#D8DEEA":"#E5E8F1");
+     var color=((SolidColorBrush)B(bg)).Color;
+     double opacity=hover&&!down?(night ? .44 : .18):0,depth=down?1.5:0;
+     if(!animate||down){
+       fill.BeginAnimation(SolidColorBrush.ColorProperty,null);fill.Color=color;
+       shadow.BeginAnimation(DropShadowEffect.OpacityProperty,null);shadow.Opacity=opacity;
+       travel.BeginAnimation(TranslateTransform.YProperty,null);travel.Y=depth;return;
+     }
+     var duration=new Duration(TimeSpan.FromMilliseconds(115));
+     fill.BeginAnimation(SolidColorBrush.ColorProperty,new ColorAnimation(color,duration));
+     shadow.BeginAnimation(DropShadowEffect.OpacityProperty,new DoubleAnimation(opacity,duration));
+     travel.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(depth,duration));
+   }
+ }
+ MonitorButton barButton;
+ StackPanel buttonsRow;Button trioButton;bool chipDark;
+ Type trioType;
+ Type TrioType(){return trioType??(trioType=System.Reflection.Assembly.LoadFrom(trioExe).GetType("TrioPanel",true));}
+ void UpdateLauncher(){
+   if(trioButton!=null&&chipDark==dark)return;
+   if(!File.Exists(trioExe))return;
+   try{
+     var chip=(Button)TrioType().GetMethod("Launcher").Invoke(null,new object[]{dark});
+     chip.Click+=(o,e)=>{if(TrioVisible)HideTrio();else OpenTrio();};
+     chip.Margin=new Thickness(0,0,7,0);chip.VerticalAlignment=VerticalAlignment.Center;
+     if(trioButton!=null)buttonsRow.Children.Remove(trioButton);
+     trioButton=chip;chipDark=dark;buttonsRow.Children.Insert(0,chip);
+   }catch(Exception){/* A standalone monitor works without Trio installed. */}
+ }
+ StackPanel BarValues(){
    var row=Row();
+   string blue=dark?"#ACBEDD":"#667CA6";
+   string secondary=dark?"#C5CAD3":"#515964";
    foreach(string k in new[]{"short","long","ctx","speed"}){
      if(narrow?(k=="ctx"||k=="speed"):(compact&&(k==(T("weeklyOnly")=="True"?"short":"long")||k=="speed")))continue;
      bool unlimited=k=="short"&&(T("proWeekly")=="True"||T(k)=="∞");
-     var a=Row();string v=T(k),c=k=="ctx"?accent:k=="speed"?sub:Shade(v);
-     if(row.Children.Count>0)row.Children.Add(new Border{Height=15,Width=1,Background=B(track),VerticalAlignment=VerticalAlignment.Center});
+     var a=Row();string v=T(k),c=k=="ctx"?blue:k=="speed"?secondary:Shade(v);
+     if(row.Children.Count>0)row.Children.Add(new Border{Height=13,Width=1,Background=B(dark?"#59616C":"#C7CBD1"),VerticalAlignment=VerticalAlignment.Center});
      if(k!="speed"){
-       if(unlimited)a.Children.Add(new Ellipse{Width=15,Height=15,Stroke=dark?violetDark:violetLight,StrokeThickness=2.5,Margin=new Thickness(0,0,8,0)});
+       if(unlimited)a.Children.Add(new Ellipse{Width=15,Height=15,Stroke=BarViolet(),StrokeThickness=2.5,Margin=new Thickness(0,0,8,0)});
        else a.Children.Add(Ring(v,c));
-       var label=Txt(k=="short"?"5h":k=="long"?"周":"上下文",14,sub);
+       var label=Txt(k=="short"?"5h":k=="long"?"周":"上下文",14,secondary);
        label.Margin=new Thickness(0,0,7,0);a.Children.Add(label);
      }else{
        // Lucide Activity, ISC license in Lucide-LICENSE.txt
-       a.Children.Add(new System.Windows.Shapes.Path{Data=Geometry.Parse("M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"),Stroke=B(accent),StrokeThickness=1.9,StrokeLineJoin=PenLineJoin.Round,Stretch=Stretch.Uniform,Width=18,Height=18,Margin=new Thickness(0,0,7,0)});
+       a.Children.Add(new System.Windows.Shapes.Path{Data=Geometry.Parse("M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"),Stroke=B(blue),StrokeThickness=1.9,StrokeLineJoin=PenLineJoin.Round,Stretch=Stretch.Uniform,Width=18,Height=18,Margin=new Thickness(0,0,7,0)});
      }
-     var value=Txt(v,14,ink,true);System.Windows.Documents.Typography.SetNumeralAlignment(value,FontNumeralAlignment.Tabular);
+     var value=Txt(v,14,dark?"#F0F1F5":"#2E3540",true);System.Windows.Documents.Typography.SetNumeralAlignment(value,FontNumeralAlignment.Tabular);
      if(unlimited)a.Children.Add(InfinityMark(true));else a.Children.Add(value);
-     if(k=="speed"){var unit=Txt("t/s",14,sub);unit.Margin=new Thickness(5,0,0,0);a.Children.Add(unit);}
-     a.Margin=new Thickness(compact?9:14,0,compact?9:14,0);row.Children.Add(a);
+     if(k=="speed"){var unit=Txt("t/s",14,secondary);unit.Margin=new Thickness(5,0,0,0);a.Children.Add(unit);}
+     a.Margin=new Thickness(compact?9:12,0,compact?9:12,0);row.Children.Add(a);
    }
-   var box=Box(row,paper,16,2,4);box.BorderBrush=B(dark?"#495260":"#D1DAE6");box.BorderThickness=new Thickness(1);
-   box.Background=Surface(paper,soft);
-   box.MouseEnter+=(o,e)=>box.Background=Surface(paper,dark?"#343D54":"#E8EEFC");
-   box.MouseLeave+=(o,e)=>box.Background=Surface(paper,soft);
-   box.Cursor=Cursors.Hand;box.ToolTip="";
-   box.ToolTipOpening+=(o,e)=>box.ToolTip=PlanName()+"  "+Local(L(data,"longAt"),"MM/dd HH:mm:ss")+"\n"+(T("weeklyOnly")=="True"?"":"5 小时剩余 · ")+"周剩余 · 上下文估算 · "+(T("active")=="True"?"本轮":"上轮")+"平均输出速度（含等待）";
-   box.MouseLeftButtonUp+=(o,e)=>{if(panel.IsVisible)HidePanel();else OpenPanel(false);};
-   box.MouseRightButtonUp+=(o,e)=>tray.ContextMenuStrip.Show(Forms.Cursor.Position);
-   bar.Content=box;bar.UpdateLayout();
+   return row;
+ }
+ void DrawBar(){
+   if(barButton==null){
+     barButton=new MonitorButton{ToolTip=""};
+     barButton.ToolTipOpening+=(o,e)=>barButton.ToolTip=PlanName()+"  "+Local(L(data,"longAt"),"MM/dd HH:mm:ss")+"\n"+(T("weeklyOnly")=="True"?"":"5 小时剩余 · ")+"周剩余 · 上下文估算 · "+(T("active")=="True"?"本轮":"上轮")+"平均输出速度（含等待）";
+     barButton.Click+=(o,e)=>{if(panel.IsVisible)HidePanel();else OpenPanel(false);};
+     barButton.PreviewMouseRightButtonUp+=(o,e)=>{e.Handled=true;menu.Show(Forms.Cursor.Position);};
+     buttonsRow=Row();buttonsRow.Margin=new Thickness(BarPad);buttonsRow.Children.Add(barButton);bar.Content=buttonsRow;
+   }
+   UpdateLauncher();barButton.UpdateValues(BarValues());bar.UpdateLayout();
  }
  static string Local(long ms,string format){return ms<=0?"—":DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime.ToString(format);}
  string Reset(string key){
@@ -178,8 +243,34 @@ class MonitorApp : Application {
  static TextBlock Center(string s,double size,string color,bool bold=false){
    var t=Txt(s,size,color,bold);t.TextAlignment=TextAlignment.Center;return t;
  }
- static void Gap(StackPanel p){
-   p.Children.Add(new Border{Height=1,Background=B(track),Margin=new Thickness(0,13,0,13)});
+ const double PanelWidth=540,PanelHeight=608,ShadowPad=24,PanelRadius=14;
+ ScrollViewer panelScroll;
+ static DropShadowEffect Shadow(double blur,double depth,double opacity){
+   var fx=new DropShadowEffect{Color=Color.FromRgb(14,23,36),BlurRadius=blur,ShadowDepth=depth,Direction=270,Opacity=opacity};
+   fx.Freeze();return fx;
+ }
+ // Only cast shadows from the back plate. Text and meters stay on the native pixel grid.
+ static Grid SurfaceCard(FrameworkElement content,bool outer=false){
+   var g=new Grid();
+   var plate=Box(null,outer?(dark?"#15191F":"#F1F2F4"):paper,outer?PanelRadius:10,0,0);
+   plate.IsHitTestVisible=false;
+   plate.Effect=outer?Shadow(22,5,dark ? .52 : .24):Shadow(5,1.5,dark ? .28 : .085);
+   g.Children.Add(plate);g.Children.Add(content);
+   return g;
+ }
+ static Grid Rows(double gap,params FrameworkElement[] parts){
+   var grid=new Grid();
+   for(int n=0;n<parts.Length;n++){
+     if(n>0)grid.RowDefinitions.Add(new RowDefinition{Height=new GridLength(gap)});
+     grid.RowDefinitions.Add(new RowDefinition{Height=new GridLength(parts[n].Height)});
+     Grid.SetRow(parts[n],2*n);grid.Children.Add(parts[n]);
+   }
+   return grid;
+ }
+ static FrameworkElement SectionTitle(string label,string glyph){
+   var row=Row();
+   row.Children.Add(new System.Windows.Shapes.Path{Data=Geometry.Parse(glyph),Stretch=Stretch.Uniform,Stroke=B(ink),StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeThickness=1.55,Width=16,Height=16,Margin=new Thickness(0,0,7,0)});
+   row.Children.Add(Txt(label,15,ink,true));return row;
  }
  static Point DialPoint(double deg,double r){
    double v=deg*Math.PI/180;return new Point(74+r*Math.Cos(v),63+r*Math.Sin(v));
@@ -237,11 +328,18 @@ class MonitorApp : Application {
    if(all<=0||S(total,"cached_input_tokens")=="—"||hits<0||hits>all)return "—";
    return (100m*hits/all).ToString("0.0",CultureInfo.InvariantCulture)+"%";
  }
- static StackPanel Metric(string label,string value,string color){
-   var cell=new StackPanel();
+ static StackPanel Metric(string label,string value,string color,string unit="",bool prominent=false){
+   var cell=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
    cell.Children.Add(Txt(label,14,sub));
-   var num=Txt(value,value.Length>10?15:17,color,true);num.Margin=new Thickness(0,3,0,0);num.ToolTip=value;cell.Children.Add(num);
+   var num=Txt(value,prominent?(value.Length>8?17:21):(value.Length>12?15:17),color,true);
+   num.Margin=new Thickness(0,2,0,0);num.ToolTip=value+unit;
+   if(unit!=""&&value!="—")num.Inlines.Add(new System.Windows.Documents.Run(" "+unit){FontSize=14,Foreground=B(sub),FontWeight=FontWeights.Normal});
+   cell.Children.Add(num);
    return cell;
+ }
+ static FrameworkElement Pulse(string label,string value,string color,string unit=""){
+   var m=Metric(label,value,color,unit,true);m.Margin=new Thickness(10,0,8,0);
+   return SurfaceCard(m);
  }
  static string ShortTitle(string text){
    var clean=System.Text.RegularExpressions.Regex.Replace(text??"",@"\s+"," ").Trim();
@@ -250,10 +348,7 @@ class MonitorApp : Application {
    return chars.LengthInTextElements>11?chars.SubstringByTextElements(0,11)+"…":clean;
  }
  static StackPanel CostCell(string label,string value,string detail,bool projection=false){
-   var cell=new StackPanel{ToolTip=detail};
-   cell.Children.Add(Txt(label,14,sub));
-   var amount=Txt(value,value.Length>8?15:17,projection?accent:ink,true);amount.Margin=new Thickness(0,3,0,0);
-   cell.Children.Add(amount);return cell;
+   var cell=Metric(label,value,projection?accent:ink);cell.ToolTip=detail;return cell;
  }
  string modelChoice="",followedModel="";
  static string ModelLabel(string model){
@@ -271,9 +366,38 @@ class MonitorApp : Application {
    if(n=="plus")return "Plus";
    return n.Length>12?"":n;
  }
- void DrawPanel(){
-   var p=new StackPanel{Width=422};
-   var head=new StackPanel();
+ static readonly string trioExe=System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(typeof(MonitorApp).Assembly.Location),@"..\Trio\Trio.exe"));
+ Window trioWindow;IntPtr ht;readonly WeakReference recentTrio=new WeakReference(null);
+ bool TrioVisible{get{return trioWindow!=null&&trioWindow.IsVisible;}}
+ void HideTrio(){
+   if(trioWindow==null)return;
+   trioWindow.Hide();trioWindow.Content=null;
+   if(panel.IsVisible)Place();
+ }
+ Grid TrioFrame(){
+   var trioFrame=recentTrio.Target as Grid;
+   if(trioFrame==null){
+     var view=(FrameworkElement)Activator.CreateInstance(TrioType(),new object[]{"codex",null,(Action)HideTrio});
+     trioFrame=SurfaceCard(view,true);trioFrame.Width=PanelWidth;trioFrame.Margin=new Thickness(ShadowPad);
+     recentTrio.Target=trioFrame;
+   }
+   trioFrame.Height=Math.Min(PanelHeight,Math.Max(215,WorkHeight()-46-ShadowPad));
+   return trioFrame;
+ }
+ void OpenTrio(){
+   if(TrioVisible)return;
+   try{
+     if(!allowed)throw new InvalidOperationException();
+     if(trioWindow==null){trioWindow=Overlay();ht=new WindowInteropHelper(trioWindow).Handle;trioWindow.Topmost=true;}
+     trioWindow.Content=TrioFrame();trioWindow.Show();trioWindow.UpdateLayout();Place();
+   }catch(Exception){
+     HideTrio();recentTrio.Target=null;
+     try{Process.Start(new ProcessStartInfo(trioExe){WorkingDirectory=System.IO.Path.GetDirectoryName(trioExe),UseShellExecute=false});}
+     catch(System.ComponentModel.Win32Exception){MessageBox.Show("无法打开 Trio 协作面板","Codex Monitor");}
+   }
+ }
+ FrameworkElement QuotaCard(){
+   var head=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
    var buttons=Row();
    var update=ControlLink(syncing?"同步中":syncResult!=""&&DateTime.UtcNow<syncUntil?syncResult:"刷新",RefreshAccount,true);
    update.ToolTip="通过 Codex 查询账户额度 · 最近快照 "+Local(L(data,"longAt"),"MM/dd HH:mm:ss");
@@ -283,16 +407,42 @@ class MonitorApp : Application {
    var titleRow=Row();
    titleRow.Children.Add(Txt("Codex",19,"#FFFFFF",true));
    var word=Txt("Monitor",19,"#C2D1E6");word.Margin=new Thickness(5,0,0,0);titleRow.Children.Add(word);
-   var planLabel=Txt(PlanName(),15,"#69DFC5",true);planLabel.Margin=new Thickness(10,2,0,0);titleRow.Children.Add(planLabel);
+   var plan=PlanName();
+   if(plan!=""){
+     var badge=Box(Txt(plan,14,"#84EAD3",true),"#204348",8,8,2);
+     badge.VerticalAlignment=VerticalAlignment.Center;badge.Margin=new Thickness(10,2,0,0);titleRow.Children.Add(badge);
+   }
    head.Children.Add(Pair(titleRow,buttons));
    var dials=Columns(Dial("short","5 小时剩余","#69DFC5"),Dial("long","每周剩余","#A0B9FF"));
-   dials.Margin=new Thickness(0,9,0,0);head.Children.Add(dials);
-   var top=Box(head,"#162639",0,19,16);top.CornerRadius=new CornerRadius(16,16,0,0);p.Children.Add(top);
-   var body=new StackPanel{Margin=new Thickness(22,14,22,19)};
-   p.Children.Add(body);
+   var divide=new Border{Background=B("#35485F"),Height=86,Width=1,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,0,0,14)};
+   Grid.SetColumnSpan(divide,2);dials.Children.Add(divide);
+   dials.Margin=new Thickness(0,3,0,0);head.Children.Add(dials);
+   var top=Box(head,"#162639",0,18,0);top.CornerRadius=new CornerRadius(PanelRadius,PanelRadius,0,0);
+   top.Height=196;return top;
+ }
+ FrameworkElement PulseCards(Dict total,Dict cost){
+   string ttft=T("ttft");
+   var session=Pulse("本对话估算",S(cost,"session"),ink);
+   session.ToolTip="本对话 API 等价费用，按请求模型、上下文长度和速度档位折算";
+   var stats=Columns(
+     Pulse((T("active")=="True"?"本轮":"上轮")+"均速",T("speed"),green,"t/s"),
+     Pulse("上轮首字",ttft.EndsWith(" s")?ttft.Substring(0,ttft.Length-2):ttft,ink,ttft.EndsWith(" s")?"s":""),
+     Pulse("缓存命中率",HitRate(total),green),
+     session);
+   for(int i=0;i<4;i++)((FrameworkElement)stats.Children[i]).Margin=new Thickness(i==0?0:3,0,i==3?0:3,0);
+   stats.Height=72;return stats;
+ }
+ FrameworkElement ContextCard(Dict total){
+   var body=new StackPanel{Margin=new Thickness(13,0,13,0),VerticalAlignment=VerticalAlignment.Center};
    var name=Txt(S(data,"status","正在读取"),16,ink,true);
    string model=name.Text;
-   if(model.StartsWith("gpt-"))name.Text=model.Replace("gpt-","GPT-").Replace("-astra"," Astra").Replace("-luna"," Luna").Replace("-sol"," Sol");
+   if(model.StartsWith("gpt-"))name.Text="GPT-"+ModelLabel(model);
+   if(T("fast")=="True")name.Text="Fast · "+name.Text;
+   name.ToolTip=name.Text;
+   var heading=Row();
+   heading.Children.Add(SectionTitle("上下文窗口","M1,5 L10,1 L19,5 L10,9 Z M1,9 L10,13 L19,9 M1,13 L10,17 L19,13"));
+   name.FontSize=14;name.Foreground=B(sub);name.FontWeight=FontWeights.Normal;
+   name.Margin=new Thickness(10,1,0,0);name.MaxWidth=220;heading.Children.Add(name);
    object opt;
    if(data.TryGetValue("options",out opt)&&((System.Collections.IList)opt).Count>1){
      var opts=((System.Collections.IEnumerable)opt).Cast<Dict>().OrderBy(x=>S(x,"id"),StringComparer.Ordinal).ToArray();
@@ -301,29 +451,26 @@ class MonitorApp : Application {
      var swap=ControlLink("",()=>{
        choice=S(opts[(i+1)%opts.Length],"id");seq++;Poll();
      });
-     swap.MaxWidth=229;
+     name.MaxWidth=139;swap.MaxWidth=218;swap.Padding=new Thickness(5,0,0,0);
      var branch=Pair(Txt(ShortTitle(title),14,accent,true),Txt("  "+pos+"  ⇄",14,accent,true));
      swap.Child=branch;
      var created=i<0?"":S(opts[i],"label","").Split('·')[0].Trim();
      swap.ToolTip=title+(created==""?"":"\n创建时间  "+created)+"\n点击切换同名会话";
-     body.Children.Add(Pair(name,swap));
-   }else body.Children.Add(name);
-   var usage=Pair(Txt("上下文占用  "+T("ctx"),14,sub),Txt(N(data,"used")+" / "+N(data,"max"),14,sub));
-   usage.Margin=new Thickness(0,10,0,7);body.Children.Add(usage);
-   var line=new Grid{Height=6,Margin=new Thickness(0,0,0,14)};
+     body.Children.Add(Pair(heading,swap));
+   }else body.Children.Add(heading);
+   var usage=Pair(Txt("已用  "+N(data,"used")+" / "+N(data,"max"),14,sub),Txt(T("ctx"),14,accent,true));
+   usage.Margin=new Thickness(0,5,0,5);body.Children.Add(usage);
+   var line=new Grid{Height=6,Margin=new Thickness(0,0,0,9)};
    line.Children.Add(Box(null,track,3,0,0));
    var fill=Box(null,dark?"#A0B9FF":"#5277CA",3,0,0);fill.HorizontalAlignment=HorizontalAlignment.Left;
    double ratio=Percent(T("ctx"))/100.0;line.SizeChanged+=(o,e)=>fill.Width=e.NewSize.Width*ratio;
    line.Children.Add(fill);line.ToolTip="上下文占用估算";body.Children.Add(line);
-   var total=data.ContainsKey("total")?data["total"] as Dict:null;
-   var rate=HitRate(total);
-   var stats=Columns(Metric("输入",N(total,"input_tokens"),ink),Metric("输出",N(total,"output_tokens"),ink),Metric("缓存命中率",rate,green));
+   var stats=Columns(Metric("输入",N(total,"input_tokens"),ink),Metric("输出",N(total,"output_tokens"),ink),Metric("缓存命中",N(total,"cached_input_tokens"),ink));
    body.Children.Add(stats);
-   var hits=Pair(Txt("缓存命中",14,sub),Txt(N(total,"cached_input_tokens")+" tokens",14,ink));
-   hits.Margin=new Thickness(0,12,0,6);body.Children.Add(hits);
-   body.Children.Add(Pair(Txt((T("active")=="True"?"本轮":"上轮")+"均速   "+T("speed")+" t/s",14,sub),Txt("上轮首字   "+T("ttft"),14,sub)));
-   Gap(body);
-   var bill=data.ContainsKey("bill")?data["bill"] as Dict:null;
+   var card=SurfaceCard(body);card.Height=136;return card;
+ }
+ FrameworkElement CostCard(Dict bill){
+   var body=new StackPanel{Margin=new Thickness(13,0,13,0),VerticalAlignment=VerticalAlignment.Center};
    var variants=bill!=null&&bill.ContainsKey("variants")?bill["variants"] as Dict:null;
    var selected=bill;
    var selector=Row();
@@ -336,16 +483,23 @@ class MonitorApp : Application {
      switcher.ToolTip="切换周额度和月均估算模型，不改变对话模型";
      selector.Children.Add(switcher);
    }else selector.Children.Add(Txt(T("loading")=="True"?"估算中":S(bill,"error")=="True"?"无法读取":"USD",14,sub));
-   body.Children.Add(Pair(Txt("API 标准价估算",16,ink,true),selector));
+   var heading=Row();
+   heading.Children.Add(SectionTitle("API 等价估算","M3,16 L3,10 M9,16 L9,4 M15,16 L15,7 M0,19 L18,19"));
+   if(S(selected,"fastLabel")!="—"){
+     var fast=Txt(S(selected,"fastLabel"),14,accent,true);
+     fast.Margin=new Thickness(15,0,0,0);
+     fast.ToolTip=new ToolTip{Content=S(selected,"fastDetail"),FontSize=14};
+     ToolTipService.SetShowDuration(fast,20000);heading.Children.Add(fast);
+   }
+   body.Children.Add(Pair(heading,selector));
    var detail=S(selected,"basis",S(selected,"reason","按相同模型和套餐的额度消耗估算"));
    bool provisional=S(selected,"provisional")=="True";
-   var costs=Columns(CostCell("本对话",S(bill,"session"),"本对话已用量，按每次请求的模型折算"),
-     CostCell("今天",S(bill,"day"),"本机所有对话从今天零点至今的用量折算"),
+   var costs=Columns(CostCell("今天",S(bill,"day"),"本机所有对话从今天零点至今的 API 等价费用，已含识别到的 Fast 倍率"),
      CostCell(provisional?"每周暂估":"预计每周",S(selected,"week"),detail,true),CostCell(provisional?"月均暂估":"预计月均",S(selected,"month"),detail,true));
-   costs.Margin=new Thickness(0,12,0,0);body.Children.Add(costs);
+   costs.Margin=new Thickness(0,8,0,0);body.Children.Add(costs);
+   body.Children.Add(new Border{Height=1,Background=B(track),Margin=new Thickness(0,9,0,8)});
    var capacity=Pair(Txt("可用 Token",14,sub,true),Txt("周  "+S(selected,"weekTokens")+"     月  "+S(selected,"monthTokens"),15,ink,true));
-   capacity.Margin=new Thickness(0,13,0,0);
-   capacity.ToolTip=new ToolTip{Content="按样本中的输入和输出合计，缓存输入只计一次\n按每周用满额度、每月平均 52/12 周估算",FontSize=14};
+   capacity.ToolTip=new ToolTip{Content="按样本中的实际输入和输出合计，缓存输入只计一次\n沿用样本中的 Fast 使用比例，按每周用满额度、每月平均 52/12 周估算",FontSize=14};
    body.Children.Add(capacity);
    string change=S(selected,"change"),hours=S(selected,"hours");
    bool history=hours=="—"&&S(selected,"range")!="—";
@@ -357,21 +511,45 @@ class MonitorApp : Application {
      trend.Children.Add(Txt(change,15,change.StartsWith("-")?red:change.StartsWith("+")?green:ink,true));
    }else trend.Children.Add(Txt(history?S(selected,"range"):hours!="—"?"近 "+hours+" 小时":T("loading")=="True"?"估算中":"样本不足",14,sub));
    string baseLabel=S(selected,"scaledBase")=="True"?"发布初 ×10":"周额度  发布初";
-   var compare=Pair(Txt(provisional?"周额度暂估依据":history?"历史估算区间":change=="—"?"周额度估算样本":baseLabel+" → 近 "+hours+"h",14,sub),trend);
-   compare.Margin=new Thickness(0,13,0,0);
+   string period=S(selected,"comparisonRange","近 "+hours+"h");
+   string caption=provisional?"周额度暂估依据":change!="—"?baseLabel+" → "+period:history?"历史估算区间":"周额度估算样本";
+   var compare=Pair(Txt(caption,14,sub),trend);
+   compare.Margin=new Thickness(0,6,0,0);
    compare.ToolTip=new ToolTip{Content=S(selected,"comparison","等待模型和周额度记录"),FontSize=14};
    ToolTipService.SetShowDuration(compare,20000);
    body.Children.Add(compare);
-   var sc=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,MaxHeight=Math.Max(215,WorkHeight()-88)};
-   var box=Box(sc,paper,17,0,0);box.BorderBrush=B(track);box.BorderThickness=new Thickness(1);
-   var old=panel.Content as Border;
-   double scroll=old==null?0:((ScrollViewer)old.Child).VerticalOffset;
-   panel.Content=box;panel.UpdateLayout();if(scroll>0)sc.ScrollToVerticalOffset(scroll);
+   var card=SurfaceCard(body);card.Height=168;return card;
+ }
+ Grid PanelSurface(double height){
+   var total=data.ContainsKey("total")?data["total"] as Dict:null;
+   var cost=data.ContainsKey("bill")?data["bill"] as Dict:null;
+   var modules=Rows(8,PulseCards(total,cost),ContextCard(total),CostCard(cost));
+   modules.Margin=new Thickness(10,10,10,10);
+   var page=new StackPanel{Height=PanelHeight};
+   page.Children.Add(QuotaCard());page.Children.Add(modules);
+   panelScroll=new ScrollViewer{Content=page,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+     Clip=new RectangleGeometry(new Rect(0,0,PanelWidth,height),PanelRadius,PanelRadius)};
+   var card=SurfaceCard(panelScroll,true);card.Width=PanelWidth;card.Height=height;
+   return card;
+ }
+ void DrawPanel(){
+   double scroll=panelScroll==null?0:panelScroll.VerticalOffset;
+   double height=Math.Min(PanelHeight,Math.Max(215,WorkHeight()-46-ShadowPad));
+   var frame=new Grid();
+   var card=PanelSurface(height);
+   card.Width=PanelWidth;card.Height=height;card.Margin=new Thickness(ShadowPad);
+   // Fade only the top gutter, keeping the open panel's shadow off the title-bar button.
+   if(!standalone){
+     var mask=new LinearGradientBrush(Colors.Transparent,Colors.Black,new Point(0,ShadowPad-8),new Point(0,ShadowPad));
+     mask.MappingMode=BrushMappingMode.Absolute;mask.Freeze();frame.OpacityMask=mask;
+   }
+   frame.Children.Add(card);
+   panel.Content=frame;panel.UpdateLayout();if(scroll>0)panelScroll.ScrollToVerticalOffset(scroll);
  }
  double Scale(IntPtr h){uint d=GetDpiForWindow(h);return d>0?d/96.0:1;}
  double WorkHeight(){return Forms.Screen.FromHandle(standalone?hp:host).WorkingArea.Height/Scale(standalone?hp:host);}
  void OpenPanel(bool solo){standalone=solo;panel.Topmost=true;DrawPanel();panel.Show();panel.UpdateLayout();Place();Poll();}
- void HidePanel(){panel.Hide();panel.Content=null;panelKey="";modelChoice="";standalone=false;}
+ void HidePanel(){panel.Hide();panel.Content=null;panelScroll=null;panelKey="";modelChoice="";standalone=false;if(TrioVisible)Place();}
  static void Move(IntPtr h,int x,int y){
    RectI r;if(!GetWindowRect(h,out r)||r.l!=x||r.t!=y)SetWindowPos(h,IntPtr.Zero,x,y,0,0,NoSize|NoZOrder|NoActivate|NoOwnerZOrder);
  }
@@ -425,7 +603,7 @@ class MonitorApp : Application {
  }
  void Place(){
    RectI r; if(!GetWindowRect(host,out r)&&!standalone)return;
-   var screen=(standalone||panel.IsVisible||IsZoomed(host))?Forms.Screen.FromHandle(standalone?hp:host).WorkingArea:System.Drawing.Rectangle.Empty;
+   var screen=(standalone||panel.IsVisible||TrioVisible||IsZoomed(host))?Forms.Screen.FromHandle(standalone?hp:host).WorkingArea:System.Drawing.Rectangle.Empty;
    if(standalone){var pt=Forms.Cursor.Position;screen=Forms.Screen.FromPoint(pt).WorkingArea;}
    double d=Scale(host),width=(r.r-r.l)/d;
    // Align to the conversation edge on wide windows, preserving narrow layouts.
@@ -436,14 +614,30 @@ class MonitorApp : Application {
     bool tiny=(r.r-r.l)/d<650;
     if(compact!=small||narrow!=tiny){compact=small;narrow=tiny;DrawBar();}
     int top=IsZoomed(host)?Math.Max(screen.Top,r.t):r.t;
+    if(trioButton!=null){
+      var visibility=width>=490?Visibility.Visible:Visibility.Collapsed;
+      if(visibility!=trioButton.Visibility){trioButton.Visibility=visibility;bar.UpdateLayout();}
+    }
     RectI br;GetWindowRect(hb,out br);
-    Move(hb,right-(br.r-br.l),top+Math.Max(1,((int)(40*d)-(br.b-br.t))/2));
+    Move(hb,right-(br.r-br.l)+(int)Math.Round(BarPad*d),top+((int)(40*d)-(br.b-br.t))/2);
    }
+   int meterLeft=right-(int)Math.Round(PanelWidth*d);
    if(panel.IsVisible){
     RectI pr;GetWindowRect(hp,out pr);
-    int x=(standalone?screen.Right-16:right)-(pr.r-pr.l);
-    int y=standalone?screen.Bottom-16-(pr.b-pr.t):Math.Max(screen.Top,r.t)+(int)(43*d);
-    Move(hp,Math.Max(screen.Left,Math.Min(x,screen.Right-(pr.r-pr.l))),Math.Max(screen.Top,Math.Min(y,screen.Bottom-(pr.b-pr.t))));
+     // Anchor the visible card. Its transparent shadow gutter is outside the panel dimensions.
+     int pad=(int)Math.Round(ShadowPad*Scale(hp)),w=pr.r-pr.l-2*pad,h=pr.b-pr.t-2*pad;
+     int x=(standalone?screen.Right-16:right)-w;
+     int y=standalone?screen.Bottom-16-h:Math.Max(screen.Top,r.t)+(int)(43*d);
+     if(TrioVisible&&screen.Width>=2*w+(int)(12*d))x=Math.Max(x,screen.Left+w+(int)(12*d));
+     meterLeft=Math.Max(screen.Left,Math.Min(x,screen.Right-w));
+     Move(hp,meterLeft-pad,Math.Max(screen.Top,Math.Min(y,screen.Bottom-h))-pad);
+   }
+   if(TrioVisible){
+     RectI tr,br;GetWindowRect(ht,out tr);GetWindowRect(hb,out br);
+     int pad=(int)Math.Round(ShadowPad*Scale(ht)),w=tr.r-tr.l-2*pad,h=tr.b-tr.t-2*pad;
+     int x=panel.IsVisible?meterLeft-w-(int)Math.Round(12*d):br.l+(int)Math.Round(BarPad*d);
+     int y=Math.Max(screen.Top,r.t)+(int)Math.Round(43*d);
+     Move(ht,Math.Max(screen.Left,Math.Min(x,screen.Right-w))-pad,Math.Max(screen.Top,Math.Min(y,screen.Bottom-h))-pad);
    }
  }
  static bool MatchesHost(string name,string path){
@@ -551,6 +745,24 @@ class MonitorApp : Application {
      }));
    });
  }
+ // Antigravity also has its own startup entry. If it has not been picked up yet,
+ // use the same single-instance switch for this user's installed monitor.
+ DateTime lastTrioProbe;
+ void EnsureTrioSwitch(IntPtr foreground){
+   if(foreground==IntPtr.Zero||foreground==host||(DateTime.UtcNow-lastTrioProbe).TotalSeconds<3)return;
+   lastTrioProbe=DateTime.UtcNow;
+   try{
+     int pid;GetWindowThreadProcessId(foreground,out pid);
+     using(var app=Process.GetProcessById(pid))
+       if(!app.ProcessName.Equals("Antigravity",StringComparison.OrdinalIgnoreCase))return;
+     if(!File.Exists(trioExe)||!File.Exists(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        @".gemini\config\plugins\usage-monitor\plugin.json")))return;
+     Mutex current;
+     if(Mutex.TryOpenExisting(@"Local\Trio.AntigravityButton.1",out current)){current.Dispose();return;}
+     using(Process.Start(new ProcessStartInfo(trioExe,"--antigravity-button"){UseShellExecute=false,
+        WorkingDirectory=System.IO.Path.GetDirectoryName(trioExe),CreateNoWindow=true})){}
+   }catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}catch(ArgumentException){}catch(UnauthorizedAccessException){}
+ }
  void SyncHost(bool recheck){
    if(standalone)return;
    var fg=GetForegroundWindow();
@@ -561,16 +773,17 @@ class MonitorApp : Application {
    bool switched=fg!=lastFg;
    if(switched||recheck||lost){
      lastFg=fg;
+     if(followCodex)EnsureTrioSwitch(fg);
      if(fg!=IntPtr.Zero&&(fg!=host||lost)&&VisibleHost(fg)&&IsHost(fg)
         &&(GetWindow(fg,OwnerWindow)==IntPtr.Zero||lost||!VisibleHost(host)))Track(fg);
      else if(lost)Track(IntPtr.Zero);
    }
    allowed=!paused&&VisibleHost(host);
    if(!allowed){
-     if(bar.IsVisible)bar.Hide();if(panel.IsVisible)HidePanel();
+     if(bar.IsVisible)bar.Hide();if(TrioVisible)HideTrio();if(panel.IsVisible)HidePanel();
      return;
    }
-   if(switched&&panel.IsVisible&&fg!=host&&!pinned)HidePanel();
+   if(switched&&fg!=host&&fg!=hb&&fg!=hp&&fg!=ht&&!pinned){if(TrioVisible)HideTrio();if(panel.IsVisible)HidePanel();}
    if(!bar.IsVisible){bar.Show();bar.UpdateLayout();Poll();}
    Place();StackBar();
  }
@@ -603,7 +816,11 @@ class MonitorApp : Application {
        noHostDeadline=DateTime.UtcNow.AddSeconds(15);
      }
    }
-   if(panel.IsVisible&&((GetAsyncKeyState(27)&32768)!=0||((GetAsyncKeyState(1)&32768)!=0&&!panel.IsMouseOver&&!bar.IsMouseOver)))HidePanel();
+   if(panel.IsVisible||TrioVisible){
+     bool outside=(GetAsyncKeyState(1)&32768)!=0&&!bar.IsMouseOver&&!panel.IsMouseOver&&!panel.IsMouseCaptureWithin&&
+       (!TrioVisible||(!trioWindow.IsMouseOver&&!trioWindow.IsMouseCaptureWithin));
+     if(outside||(GetAsyncKeyState(27)&32768)!=0){if(TrioVisible)HideTrio();if(panel.IsVisible)HidePanel();}
+   }
    if(standalone){
      if(bar.IsVisible)bar.Hide();
      if(ticks%14==0)Poll();return;
@@ -615,23 +832,44 @@ class MonitorApp : Application {
    if((DateTime.Now-probeTime).TotalSeconds>(lastFg==host||panel.IsVisible?2.5:12))Probe();
    if(ticks%15==0)Poll();
  }
- void Tray(){
-   tray=new Forms.NotifyIcon{Text="Codex Monitor",Icon=System.Drawing.SystemIcons.Information,Visible=true};
-   var menu=new Forms.ContextMenuStrip();tray.ContextMenuStrip=menu;
-   menu.Items.Add("查看用量",null,(o,e)=>OpenPanel(true));
+ // The title bar owns the menu. Keep a way back when the user pauses it.
+ bool NeedsTray(){return paused||trayRequested;}
+ void SyncTray(){
+   if(!NeedsTray()){
+     if(tray!=null){tray.Visible=false;tray.ContextMenuStrip=null;tray.Dispose();tray=null;}
+     return;
+   }
+   if(tray!=null)return;
+   tray=new Forms.NotifyIcon{Text="Codex Monitor",Icon=System.Drawing.SystemIcons.Information,ContextMenuStrip=menu};
+   tray.MouseClick+=(o,e)=>{if(e.Button==Forms.MouseButtons.Left)OpenPanel(true);};
+   tray.Visible=true;
+ }
+ void BuildMenu(){
+   menu=new Forms.ContextMenuStrip();
+   menu.Items.Add("查看用量",null,(o,e)=>OpenPanel(!allowed));
+   if(File.Exists(trioExe))menu.Items.Add("Trio 协作面板",null,(o,e)=>OpenTrio());
    var hide=new Forms.ToolStripMenuItem("暂停标题栏"){CheckOnClick=true};
-   hide.CheckedChanged+=(o,e)=>paused=hide.Checked;menu.Items.Add(hide);
+   var icon=new Forms.ToolStripMenuItem("显示托盘图标"){CheckOnClick=true,Checked=trayRequested};
+   hide.CheckedChanged+=(o,e)=>{
+     paused=hide.Checked;hide.Text=paused?"恢复标题栏":"暂停标题栏";icon.Enabled=!paused;SyncTray();SyncHost(false);
+   };
+   menu.Items.Add(hide);
+   icon.CheckedChanged+=(o,e)=>{trayRequested=icon.Checked;SyncTray();};menu.Items.Add(icon);
    var pin=new Forms.ToolStripMenuItem("切换应用时保持置顶"){CheckOnClick=true};
    pin.CheckedChanged+=(o,e)=>{pinned=pin.Checked;bar.Topmost=pinned;SyncHost(false);};menu.Items.Add(pin);
    menu.Items.Add("向左移动",null,(o,e)=>offset=Math.Min(200,offset+20));
    menu.Items.Add("向右移动",null,(o,e)=>offset=Math.Max(-10,offset-20));
    const string run=@"Software\Microsoft\Windows\CurrentVersion\Run";
-   var login=new Forms.ToolStripMenuItem("登录 Windows 时启动"){CheckOnClick=true,Checked=Reg.GetValue(@"HKEY_CURRENT_USER\"+run,"CodexMonitor",null)!=null};
+   var login=new Forms.ToolStripMenuItem("登录 Windows 时启动"){CheckOnClick=true};
+   try{login.Checked=Reg.GetValue(@"HKEY_CURRENT_USER\"+run,"CodexMonitor",null)!=null;}
+   catch(System.Security.SecurityException){login.Enabled=false;}
+   catch(UnauthorizedAccessException){login.Enabled=false;}
+   catch(IOException){login.Enabled=false;}
    login.Click+=(o,e)=>{try{using(var k=Reg.CurrentUser.CreateSubKey(run)){
     if(login.Checked)k.SetValue("CodexMonitor","\""+System.Reflection.Assembly.GetExecutingAssembly().Location+"\"");else k.DeleteValue("CodexMonitor",false);
    }}catch{login.Checked=!login.Checked;}};
    menu.Items.Add(login);menu.Items.Add("退出",null,(o,e)=>Shutdown());
-   tray.MouseClick+=(o,e)=>{if(e.Button==Forms.MouseButtons.Left)OpenPanel(true);};
+   SyncTray();
  }
  protected override void OnStartup(StartupEventArgs e){
    base.OnStartup(e);ShutdownMode=ShutdownMode.OnExplicitShutdown;
@@ -639,10 +877,11 @@ class MonitorApp : Application {
    noHostDeadline=DateTime.UtcNow.AddSeconds(90);
    nodePath=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"nodejs\node.exe");
    if(!File.Exists(nodePath))nodePath="node.exe";
-   RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
+   // Let WPF choose hardware acceleration and its supported fallback.
    Palette();bar=Overlay();panel=Overlay();hb=new WindowInteropHelper(bar).Handle;hp=new WindowInteropHelper(panel).Handle;
    seed=e.Args.FirstOrDefault(a=>Guid.TryParse(a,out temp))??"";
-   DrawBar();Tray();
+   trayRequested=e.Args.Contains("--tray");
+   BuildMenu();DrawBar();
    eventProc=OnWindowEvent;
    focusHook=SetWinEventHook(ForegroundChanged,ForegroundChanged,IntPtr.Zero,eventProc,0,0,SkipOwnProcess);
    timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};timer.Tick+=(o,a)=>Tick();timer.Start();
@@ -672,7 +911,8 @@ class MonitorApp : Application {
  protected override void OnExit(ExitEventArgs e){
    if(locationHook!=IntPtr.Zero)UnhookWinEvent(locationHook);
    if(focusHook!=IntPtr.Zero)UnhookWinEvent(focusHook);
-   if(tray!=null){tray.Visible=false;tray.Dispose();}base.OnExit(e);}
+   if(tray!=null){tray.Visible=false;tray.Dispose();}
+   if(menu!=null)menu.Dispose();base.OnExit(e);}
  [STAThread] static void Main(string[] args){
    try{SetProcessDpiAwarenessContext(new IntPtr(-4));}catch{}
    bool first;using(var mutex=new Mutex(true,@"Local\CodexMonitor.Desktop.1",out first)){

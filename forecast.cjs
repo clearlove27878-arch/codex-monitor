@@ -7,13 +7,23 @@ const zlib=require('node:zlib'),{pipeline}=require('node:stream/promises');
 const DAY=86400000, SKEW=90000;
 const {apiPrice,baseline,prepare,known}=require('./model-rates.cjs');
 const {createCache,hash}=require('./usage-cache.cjs');
-function ingest(events,row,from,now){
+// https://learn.chatgpt.com/docs/pricing#speed-multipliers
+// https://developers.openai.com/api/docs/pricing
+// Per-thread selection, not the global feature.fast_mode capability flag.
+const fastModels=new Set(['gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol']);
+function speed(tier){
+ return tier==='priority'||tier==='fast'?1:tier==='default'||tier==='standard'?0:null;
+}
+function ingest(events,row,from,now,tier=null){
  const t=Date.parse(row.timestamp),p=row.payload;
  if(!p||!Number.isFinite(t)||t<from||t>now)return;
  if(row.type==='token_usage_record'){
    if(p.model==='codex-auto-review')return;
-   events.push({t,thread:p.thread_id||p.session_id,model:p.model||'unknown',id:p.response_id,
-     price:apiPrice(p.model,p.usage),standard:apiPrice(p.model,p.usage,true),
+   const mode=Object.hasOwn(p,'service_tier')||Object.hasOwn(p,'serviceTier')?speed(p.service_tier??p.serviceTier):tier;
+   const factor=mode===1&&fastModels.has(p.model)?2:1;
+   const price=apiPrice(p.model,p.usage),standard=apiPrice(p.model,p.usage,true);
+   events.push({t,thread:p.thread_id||p.session_id,model:p.model||'unknown',id:p.response_id,mode,
+     price:price==null?null:price*factor,standard:standard==null?null:standard*factor,
      tokens:(p.usage?.input_tokens??0)+(p.usage?.output_tokens??0)});
    return;
  }
@@ -25,12 +35,31 @@ function ingest(events,row,from,now){
  const w=[q.primary,q.secondary].find(x=>(x?.window_minutes??x?.windowMinutes)===10080);
  let end=w?.resets_at??w?.resetsAt,used=w?.used_percent??w?.usedPercent;
  if(end<1e11)end*=1000;
- if(!plan||!Number.isFinite(end)||!Number.isFinite(used)||used<0||used>100||
+ if(typeof plan!=='string'||!Number.isFinite(end)||!Number.isFinite(used)||used<0||used>100||
     w?.unlimited===true||end<=t||end-t>7*DAY+SKEW){
    events.push({t,clear:true});
    return;
  }
  events.push({t,end,used,plan});
+}
+function quotaTimeline(events,now){
+ // A parallel session can report a valid weekly balance without plan_type.
+ // Resolve this only after merging the files in time order. Never use an
+ // unnamed balance as a measurement or let it bridge incompatible windows.
+ const sorted=events.filter(x=>x.t<=now).sort((a,b)=>a.t-b.t);
+ const result=[];
+ let last=null;
+ for(const x of sorted){
+   if(x.end&&!x.plan){
+     if(last&&Math.abs(last.end-x.end)<=SKEW&&last.used-x.used<=1)continue;
+     last=null;
+     result.push({t:x.t,clear:true});
+     continue;
+   }
+   if(x.clear||x.end)last=x.clear?null:x;
+   result.push(x);
+ }
+ return result;
 }
 function intervals(sorted,model){
  // Fold only within observed intervals. Do not charge the first observation
@@ -62,6 +91,8 @@ function intervals(sorted,model){
      if(!x.id||x.model!==model||!Number.isFinite(x.price)){blocked=true;continue;}
      // Compare equivalent token volumes at one price tier, independent of
      // the fraction of long requests. Actuals still use the per-request tier.
+     // The API equivalent includes Fast once. The observed quota already
+     // includes it, and physical token counts never get multiplied.
      g.amount+=x.standard??x.price;
      g.tokenSum+=x.tokens??0;
    }
@@ -93,7 +124,7 @@ function amounts(week,tokens){
  return {week:fmt(week),month:fmt(week*52/12),weekTokens:tokenText(tokens),monthTokens:tokenText(tokens*52/12)};
 }
 function estimate(events,selected='',now=Date.now()){
- const sorted=events.filter(x=>x.t<=now).sort((a,b)=>a.t-b.t);
+ const sorted=quotaTimeline(events,now);
  const latest=sorted.findLast(x=>x.end||x.clear);
  const model=selected||sorted.findLast(x=>x.model)?.model;
  const none=reason=>({week:'—',month:'—',model:known(model)?model:'',reason});
@@ -108,9 +139,9 @@ function estimate(events,selected='',now=Date.now()){
  const details=sample.slice(-3).map(g=>{
    return shortDate(g.start)+'–'+shortDate(g.last)+'  $'+g.confirmed.toFixed(2)+' ÷ '+(g.used-g.first)+'%  '+fmt(g.confirmed*100/(g.used-g.first));
  });
- return {model,...amounts(week,100*tokens/points),points,amount,tokens,windows:sample.length,
+ return {model,...amounts(week,100*tokens/points),weeklyValue:week,points,amount,tokens,windows:sample.length,
    firstAt:sample[0].start,lastAt:sample.at(-1).last,range:shortDate(sample[0].start)+'–'+shortDate(sample.at(-1).last),
-   basis:[model+' · '+latest.plan+' · 标准短上下文等值',
+   basis:[model+' · '+latest.plan+' · 短上下文等值（含 Fast）',
      ...(sample.some(g=>g.aligned)?['按完整百分点折算，剔除首尾未完成的用量']:[]),
      '共 '+sample.length+' 段  $'+amount.toFixed(2)+' ÷ '+points+'%  '+fmt(week)+'/周',
      ...(sample.length>3?['最近三段']:[]),...details,'按消耗百分点加权，按每年 52 周折算月均'].join('\n')};
@@ -131,7 +162,7 @@ function rollingEstimate(events,model,now){
 // https://help.openai.com/en/articles/6825453-chatgpt-release-notes
 const PRO100_SCALE=10;
 function planEstimate(events,model,now,accountPlan='',referenceEvents=events){
- const sorted=events.filter(x=>x.t<=now).sort((a,b)=>a.t-b.t);
+ const sorted=quotaTimeline(events,now);
  const latest=sorted.findLast(x=>x.end||x.clear);
  const plan=accountPlan||latest?.plan;
  const matching=plan===latest?.plan;
@@ -139,13 +170,14 @@ function planEstimate(events,model,now,accountPlan='',referenceEvents=events){
  if(result.points||plan!=='prolite'||!known(model)||latest?.clear)return result;
  // Only use the previous uninterrupted Plus period. Do not treat the
  // percentage change during an upgrade as usage or as a new reset.
- const prior=referenceEvents.filter(x=>x.t<=now&&(x.clear||x.end&&x.plan!=='prolite')).sort((a,b)=>b.t-a.t)[0];
+ const reference=referenceEvents===events?sorted:quotaTimeline(referenceEvents,now);
+ const prior=reference.findLast(x=>x.clear||x.end&&x.plan!=='prolite');
  if(prior?.plan!=='plus')return result;
  const at=prior.t;
- const previous=estimate(referenceEvents.filter(x=>x.t>=at-14*DAY&&x.t<=at),model,at);
+ const previous=estimate(reference.filter(x=>x.t>=at-14*DAY&&x.t<=at),model,at);
  if(!previous.points)return result;
  const factor=PRO100_SCALE;
- return {model,provisional:true,factor,reference:'$'+(100*previous.amount/previous.points).toFixed(2),range:previous.range,
+ return {model,provisional:true,factor,weeklyValue:previous.weeklyValue*factor,reference:'$'+(100*previous.amount/previous.points).toFixed(2),range:previous.range,
    ...amounts(100*previous.amount*factor/previous.points,100*previous.tokens*factor/previous.points),
    basis:['Pro 100 暂估 · Plus 样本 × '+factor,'Plus 区间  '+previous.range,previous.basis,
      'Pro 样本足够后自动改用本套餐记录'].join('\n')};
@@ -157,7 +189,7 @@ function compareQuota(events,model,now){
  const date=t=>new Date(t+8*3600000).toISOString().slice(0,10);
  const range=date(ref.start)+' 至 '+date(ref.end-1);
  if(now<ref.end+DAY)return unavailable(range+' 建立基准，结束后至少再观察 24 小时');
- const sorted=events.filter(x=>x.t>=ref.start&&x.t<=now).sort((a,b)=>a.t-b.t);
+ const sorted=quotaTimeline(events.filter(x=>x.t>=ref.start),now);
  const latest=sorted.findLast(x=>x.end||x.clear);
  if(!latest?.end||latest.end<=now||latest.t<ref.end)return unavailable('等待新的周额度快照');
  function sample(start,end,plan=latest.plan){
@@ -173,16 +205,51 @@ function compareQuota(events,model,now){
  }
  if(!base)return unavailable(range+' 缺少同模型、同套餐的有效基准');
  const recent=hours=>now-hours*3600000<ref.end?null:sample(now-hours*3600000,now+1);
- const span=recent(48),two=span&&span.start<now-DAY&&span.last>=now-DAY?span:null,one=recent(24),live=two||one;
- if(!live)return unavailable('近 24 或 48 小时内需要至少 10 个百分点的有效周额度变化');
+ const span=recent(48),two=span&&span.start<now-DAY&&span.last>=now-DAY?span:null,one=recent(24);
+ // Never compare the launch sample with itself, even when the displayed
+ // projection still contains part of the launch period.
+ const live=two||one||sample(Math.max(ref.end,now-14*DAY),now+1);
+ if(!live)return unavailable('基期之后缺少同套餐、同模型的有效样本（至少 10 个百分点）');
+ const period=two||one?null:shortDate(live.start)+'–'+shortDate(live.last);
  const delta=Math.round((live.week/base.week-1)*1000)/10;
  const change=(delta>0?'+':'')+delta.toFixed(1)+'%';
  const line=(label,x)=>label+(x?'  $'+x.sum.toFixed(2)+' ÷ '+x.points+'%  ≈ '+dollars(x.week)+'/周  ·  每 1% $'+(x.week/100).toFixed(3):'  样本不足');
- return {before:dollars(base.week),after:dollars(live.week),hours:two?48:24,change,scaledBase,
+ return {before:dollars(base.week),after:dollars(live.week),...(period?{comparisonRange:period}:{hours:two?48:24}),change,scaledBase,
    comparison:[model+' · '+latest.plan+' · '+ref.source,range,
-    scaledBase?'发布初 Plus  '+dollars(base.week/PRO100_SCALE)+'/周 × '+PRO100_SCALE+' ≈ '+dollars(base.week)+'/周':line('发布初',base),
+    scaledBase?'发布初 Plus  '+dollars(base.week/PRO100_SCALE)+'/周 × '+PRO100_SCALE+' ≈ '+dollars(base.week)+'/周  ·  每 1% $'+(base.week/100).toFixed(3):line('发布初',base),
+    ...(period?[line('历史 '+period,live)]:[]),
     line('近 48 小时',two),line('近 24 小时',one),
     '变化按未取整的周估值计算，负值表示折算金额降低'].join('\n')};
+}
+// Attribute only known Fast calls for this model in the current weekly
+// allowance. Never allocate the account's other activity to a local thread.
+function fastUsage(events,model,now,stats,accountPlan=''){
+ if(!fastModels.has(model))return {};
+ const sorted=quotaTimeline(events,now);
+ const last=sorted.findLast(x=>x.end||x.clear);
+ if(!last?.end||last.end<=now||!last.plan||accountPlan&&last.plan!==accountPlan)return {};
+ const prior=sorted.findLast(x=>x.clear||x.end&&(x.plan!==last.plan||Math.abs(x.end-last.end)>SKEW));
+ const reset=last.end-7*DAY;
+ const start=prior&&prior.t>=reset?sorted.find(x=>x.end&&x.t>prior.t)?.t??now:reset;
+ const seen=new Set();
+ let cost=0,value=0,count=0,tokens=0,unknown=0;
+ for(const x of sorted){
+   if(x.t<start||x.model!==model||!x.id||seen.has(x.id))continue;
+   seen.add(x.id);
+   if(x.mode==null||!Number.isFinite(x.price)){unknown++;continue;}
+   if(x.mode!==1)continue;
+   count++;cost+=x.price;value+=x.standard??x.price;tokens+=x.tokens||0;
+ }
+ if(!seen.size||!count&&unknown)return {};
+ const share=stats.weeklyValue>0?100*value/stats.weeklyValue:null;
+ const amount='$'+cost.toFixed(2);
+ const percent=share===null?amount:share>0&&share<.01?'<0.01%':'≈ '+share.toFixed(2)+'%';
+ return {fastLabel:'本周 Fast '+percent,fastCount:count,fastTokens:tokens,fastCost:cost,fastPercent:share,
+   fastDetail:[model+' · 当前周额度周期 · 本机已识别 Fast',
+     count+' 次 · '+tokens+' Token · API 等价 '+amount,
+     'Fast 按同模型同上下文的 2 倍计价，已计入合计',
+     ...(share===null?[]:['短上下文等值 $'+value.toFixed(2)+' ÷ 预计整周 '+dollars(stats.weeklyValue)+'，按整周额度估算']),
+     ...(unknown?[unknown+' 次记录缺少模式或价格，未计入 Fast']:[])].join('\n')};
 }
 function actuals(events,thread,now){
  const midnight=new Date(now).setHours(0,0,0,0);
@@ -199,9 +266,9 @@ function actuals(events,thread,now){
  return {session:thread?sum(x=>x.thread===thread):'—',day:sum(x=>x.t>=midnight)};
 }
 // Bound reads to the initial file size even when Codex is appending.
-async function scanFile(file,start,end){
+async function scanFile(file,start,end,tier=null){
  const events=[];
- if(start===end)return {events,offset:end};
+ if(start===end)return {events,offset:end,tier};
  let carry=Buffer.alloc(0),dropping=false,position=start,offset=start;
  const collect=async function(source){
    for await(const chunk of source){
@@ -212,10 +279,16 @@ async function scanFile(file,start,end){
        if(!dropping){
          const line=carry.length?Buffer.concat([carry,part]):part;
          if(j<0)carry=Buffer.from(line);
-         else if(/"token_(usage_record|count)"/.test(line.toString('utf8',0,192))){
+         else if(/"(?:token_usage_record|token_count|thread_settings_applied|session_meta)"/.test(line.toString('utf8',0,192))){
            try{
              const n=events.length;
-             ingest(events,JSON.parse(line.toString('utf8')),0,Infinity);
+             const row=JSON.parse(line.toString('utf8'));
+             if(row.type==='session_meta')tier=null;
+             if(row.type==='event_msg'&&row.payload?.type==='thread_settings_applied'){
+               const s=row.payload.thread_settings??row.payload.threadSettings;
+               tier=speed(s?.service_tier??s?.serviceTier);
+             }
+             ingest(events,row,0,Infinity,tier);
              if(n<events.length){
                const x=events[n];
                if(x.model){
@@ -237,7 +310,7 @@ async function scanFile(file,start,end){
  const stages=[fs.createReadStream(file,{start,end:end-1,highWaterMark:128*1024})];
  if(file.endsWith('.zst'))stages.push(zlib.createZstdDecompress());
  await pipeline(...stages,collect);
- return {events,offset:file.endsWith('.zst')?end:offset};
+ return {events,offset:file.endsWith('.zst')?end:offset,tier};
 }
 async function forecast(model,home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),now=Date.now(),thread='',accountPlan='',anchorFile='',cacheFile=''){
  const events=[],from=now-14*DAY;
@@ -283,10 +356,10 @@ async function forecast(model,home=process.env.CODEX_HOME||path.join(os.homedir(
  const variants={};
  for(const name of models){
    const stats=planEstimate(recent,name,now,accountPlan,reference);
-   const comparison=stats.points&&stats.hours?compareQuota(events,name,now):{change:'—',comparison:stats.basis||stats.reason};
-   variants[name]={...stats,...comparison};
+   const comparison=stats.points?compareQuota(events,name,now):{change:'—',comparison:stats.basis||stats.reason};
+   variants[name]={...stats,...comparison,...fastUsage(recent,name,now,stats,accountPlan)};
  }
  return {...variants[current],...actuals(events,thread?hash(thread):'',now),variants,current};
 }
-module.exports={apiPrice,ingest,estimate,forecast,actuals,compareQuota,rollingEstimate,planEstimate,scanFile};
+module.exports={apiPrice,ingest,estimate,forecast,actuals,compareQuota,rollingEstimate,planEstimate,scanFile,fastUsage};
 if(require.main===module)prepare(process.argv[2]).then(()=>forecast(process.argv[2]||'',undefined,Date.now(),process.argv[3],process.env.CODEX_MONITOR_PLAN,path.join(__dirname,'.plus-anchor'),path.join(__dirname,'.usage-cache'))).then(x=>console.log(JSON.stringify(x))).catch(()=>{process.exitCode=1});

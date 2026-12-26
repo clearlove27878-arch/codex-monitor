@@ -19,7 +19,7 @@ sealed class LocalReader {
   public long pos,start,output,max,used,modified;
   public Dict total;
   public double speed=-1,live=-1,ttft=-1;
-  public bool busy;
+  public bool busy,fast;
  }
  class Limit { public long time,reset;public double left;public bool unlimited,present; }
  string plan="";
@@ -104,6 +104,10 @@ sealed class LocalReader {
    }
    if(Str(row,"type")!="event_msg")return;
    switch(Str(p,"type")){
+    case "thread_settings_applied":
+     var settings=Obj(p,"thread_settings")??Obj(p,"threadSettings");
+     string tier=Field(settings,"service_tier","serviceTier");
+     s.fast=tier=="fast"||tier=="priority";break;
     case "token_count":
      Limits(Obj(p,"rate_limits")??Obj(p,"rateLimits"),at);
      var info=Obj(p,"info");s.total=Obj(info,"total_token_usage")??s.total;
@@ -122,7 +126,7 @@ sealed class LocalReader {
   using(var f=new FileStream(s.path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,4096,FileOptions.SequentialScan)){
    long end=f.Length,modified=File.GetLastWriteTimeUtc(s.path).Ticks;
    if(end==s.pos&&modified==s.modified)return;
-   if(s.pos>end||end==s.pos&&modified!=s.modified){s.pos=0;s.activeId=null;s.live=-1;s.total=null;s.max=0;s.model=null;s.busy=false;s.turn=null;s.speed=s.ttft=-1;}
+   if(s.pos>end||end==s.pos&&modified!=s.modified){s.pos=0;s.activeId=null;s.live=-1;s.total=null;s.max=0;s.model=null;s.busy=false;s.fast=false;s.turn=null;s.speed=s.ttft=-1;}
    s.modified=modified;
    f.Position=s.pos;long pos=s.pos;int length=0;
    while(pos<end){
@@ -133,7 +137,7 @@ sealed class LocalReader {
      length+=bytes;if(j<0)break;
      if(length>0&&length<=line.Length){
       string prefix=Encoding.UTF8.GetString(line,0,Math.Min(192,length));
-      if(prefix.Contains("\"token_count\"")||prefix.Contains("\"token_usage_record\"")||prefix.Contains("\"task_started\"")||prefix.Contains("\"turn_aborted\"")||prefix.Contains("\"task_complete\"")){
+      if(prefix.Contains("\"thread_settings_applied\"")||prefix.Contains("\"token_count\"")||prefix.Contains("\"token_usage_record\"")||prefix.Contains("\"task_started\"")||prefix.Contains("\"turn_aborted\"")||prefix.Contains("\"task_complete\"")){
        try{Apply(s,json.Deserialize<Dict>(Encoding.UTF8.GetString(line,0,length)));}catch(ArgumentException){}catch(InvalidOperationException){}
       }
      }
@@ -167,7 +171,7 @@ sealed class LocalReader {
   var result=new Dict{
    {"plan",plan},{"id",s.id??""},{"active",live},{"status",sel!=null?s.model??"当前对话":title==""?"未识别对话":options.Count==0?"未匹配本地会话":"请选择同名对话"},
    {"options",options.Select(x=>new Dict{{"id",x.id},{"label",Label(x)}}).ToArray()},
-   {"speed",speed<0?"—":speed.ToString("0.0")},{"ttft",s.ttft<0?"—":s.ttft.ToString("0.00")+" s"},
+   {"fast",s.fast},{"speed",speed<0?"—":speed.ToString("0.0")},{"ttft",s.ttft<0?"—":s.ttft.ToString("0.00")+" s"},
    {"ctx",s.max>0?Math.Round(100.0*s.used/s.max,MidpointRounding.AwayFromZero)+"%":"—"},{"total",s.total}};
   if(s.max>0){result["used"]=s.used;result["max"]=s.max;}
   Stamp(result,"short",shortQ);Stamp(result,"long",longQ);

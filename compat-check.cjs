@@ -47,4 +47,13 @@ try{
  check('bounded Pro actual limit',{plan_type:'pro',primary:{...short,used_percent:100},secondary:week},'0%','66%');
  check('Pro plan only',{plan_type:'pro'},'—','—');
  check('return to Plus',plus,'57%','66%');
+ for(const tier of ['priority','default','fast',null]){
+   fs.appendFileSync(file,JSON.stringify({timestamp:new Date(now+count*1000).toISOString(),type:'event_msg',
+     payload:{type:'thread_settings_applied',thread_settings:{service_tier:tier}}})+'\n');
+   const [x,y]=cp.execFileSync(path.join(__dirname,'ReaderCheck.exe'),[],{input:'fixture\n',encoding:'utf8',windowsHide:true}).trim().split('\n').map(JSON.parse);
+   assert.deepEqual(x,y);
+   assert.equal(x.fast,tier==='priority'||tier==='fast');
+   assert.deepEqual([x.short,x.long],['57%','66%']);
+   console.log('PASS',++count,'thread tier',tier);
+ }
 }finally{for(const f of [file,idx])if(fs.existsSync(f))fs.unlinkSync(f);fs.rmdirSync(dir);fs.rmdirSync(tmp)}

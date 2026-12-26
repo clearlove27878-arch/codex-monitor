@@ -160,6 +160,85 @@ test('Pro weekly quota comparison scales the Plus launch baseline only',()=>{
  assert.equal(c.hours,24);assert.equal(c.scaledBase,true);assert.equal(c.before,'$1200');
  assert.equal(c.after,'$1080');assert.equal(c.change,'-10.0%');
 });
+test('historical comparison excludes the baseline, keeps scaled Pro and restores rolling samples when ready',()=>{
+ const ref=baseline(A),end=ref.end+6*day;
+ const base=sample(ref.start,ref.end-1,A,12,10);
+ const earlier=sample(ref.end+day,ref.end+2*day,A,240,20,'prolite');
+ const recent=sample(end-day+1,end,A,90,9,'prolite');
+ const history=compareQuota([...base,...earlier,...recent],A,end);
+ assert.equal(history.change,'0.0%');assert.equal(history.hours,undefined);
+ assert.ok(history.scaledBase);assert.match(history.comparisonRange,/\d+\/\d+–\d+\/\d+/);
+ assert.match(history.comparison,/历史 .*1200\/周/);
+ assert.equal(compareQuota([...base,...recent],A,end).change,'—');
+ assert.equal(compareQuota([...base,...earlier,...recent,{...recent[2],t:end,plan:'pro'}],A,end).change,'—');
+ const restored=compareQuota([...base,...earlier,...sample(end-day+1,end,A,90,10,'prolite')],A,end);
+ assert.equal(restored.hours,24);assert.equal(restored.change,'-25.0%');
+});
+test('Fast rates apply once to uncached, cached and output prices, not physical tokens or quota points',()=>{
+ for(const model of [A,S]){
+   const events=[win(0,0)];
+   const usage={input_tokens:300000,cached_input_tokens:200000,output_tokens:4000};
+   for(const [i,tier] of ['default','priority','fast'].entries()){
+     ingest(events,{type:'token_usage_record',timestamp:new Date(win(i+1,0).t).toISOString(),
+       payload:{usage,model,response_id:'r'+i,thread_id:'current',service_tier:tier}},now-day,now);
+   }
+   events.push(events[2],win(6,10));
+   const r=estimate(events,model,now);
+   assert.equal(r.points,10);assert.equal(r.tokens,3*304000);
+   assert.ok(Math.abs(r.amount-5*apiPrice(model,usage,true))<1e-8);
+   assert.equal(actuals(events,'current',now).session,'$'+(5*apiPrice(model,usage)).toFixed(2));
+   const {fastUsage}=require('./forecast.cjs');
+   const fast=fastUsage(events,model,now,r);
+   assert.equal(fast.fastCount,2);assert.equal(fast.fastTokens,608000);
+   assert.ok(Math.abs(fast.fastPercent-8)<1e-8);
+   assert.equal(fast.fastCost,4*apiPrice(model,usage));
+   assert.deepEqual(fastUsage(events,model,now,r,'prolite'),{});
+ }
+});
+test('Fast totals respect the weekly reset, mode coverage and plan changes',()=>{
+ const {fastUsage}=require('./forecast.cjs'),stats={weeklyValue:1000};
+ const fast=n=>({...charge(n,10),mode:1});
+ const events=[win(0,12),fast(1),win(2,22),win(3,0,2,'prolite'),fast(4),win(5,1,2,'prolite')];
+ assert.equal(fastUsage(events,A,now,stats).fastPercent,1);
+ assert.deepEqual(fastUsage([win(1,1),charge(3,2)],A,now,stats),{});
+ assert.deepEqual(fastUsage([win(1,1),fast(4)],A,now+2*day,stats),{});
+ assert.equal(fastUsage([win(1,1),{...fast(2),mode:0}],A,now,stats).fastCount,0);
+});
+function planless(n,used,reset=1){
+ const w=win(n,used,reset),rows=[];
+ ingest(rows,{timestamp:new Date(w.t).toISOString(),type:'event_msg',payload:{
+   type:'token_count',rate_limits:{limit_id:'codex',plan_type:null,primary:{
+     used_percent:used,window_minutes:10080,resets_at:w.end/1000},secondary:null}
+ }},now-day,now);
+ return rows;
+}
+test('a parallel session missing plan_type cannot erase verified Pro history or the launch comparison',()=>{
+ const ref=baseline(A),base=sample(ref.start,ref.end-1,A,12,10);
+ const pro=(n,used)=>win(n,used,1,'prolite');
+ const first=[...base,pro(1,13),{...charge(10,132),tokens:204600000},pro(20,24)];
+ const last=[pro(27,24),{...charge(34,24),tokens:36000000},pro(50,26)];
+ const normal=[...first,...last],gap=[...first,...planless(23,24),...last];
+ const result=planEstimate(gap,A,now,'prolite');
+ assert.equal(result.week,'≈ $1200');assert.equal(result.month,'≈ $5200');
+ assert.equal(result.weekTokens,'18.5 亿');assert.equal(result.monthTokens,'80.2 亿');
+ assert.deepEqual(result,planEstimate(normal,A,now,'prolite'));
+ assert.deepEqual(compareQuota(gap,A,now),compareQuota(normal,A,now));
+ assert.equal(compareQuota(gap,A,now).change,'0.0%');
+});
+test('an unnamed snapshot never adds percentage points or joins different quota windows',()=>{
+ const rows=[win(1,2),charge(5,11),win(10,13)];
+ const partial=[...rows,charge(20,25),...planless(22,30)];
+ assert.deepEqual(estimate(partial,A,now),estimate(rows,A,now));
+ assert.equal(estimate([...planless(3,3),charge(4,30),win(5,30)],A,now).week,'—');
+ for(const gap of [planless(15,13,2),planless(15,1)]){
+   assert.equal(estimate([...rows,...gap,win(28,13)],A,now).week,'—');
+ }
+ assert.equal(estimate([...rows,...planless(16,13),win(22,13,1,'prolite')],A,now).week,'—');
+});
+test('a valid weekly update without a plan preserves the provisional Plus reference',()=>{
+ const rows=[...sample(now-6*day,now-4*day,A,24,20),win(10,5,1,'prolite')];
+ assert.equal(planEstimate([...rows,...planless(11,5),win(12,5,1,'prolite')],A,now,'prolite').provisional,true);
+});
 test('long-context API cost remains tiered while quota uses base rates and counts tokens once',()=>{
  const rows=[win(0,1)];
  ingest(rows,{timestamp:new Date(win(1,0).t).toISOString(),type:'token_usage_record',
